@@ -50,6 +50,7 @@ export type StaffActionableEvent = {
 export type StaffPanelProps = {
   sessionId: string
   revision: number
+  refreshVersion?: number
   tasks: readonly StaffTask[]
   staff: readonly StaffMember[]
   sendCommand?: (command: StaffCommand) => Promise<StaffCommandResult>
@@ -100,6 +101,7 @@ const physicalStatuses = {
 
 type Attempt = {
   taskStatus: StaffTask['status']
+  refreshVersion?: number
   result: StaffCommandResult | { status: 'pending' }
 }
 
@@ -112,20 +114,25 @@ function feedback(result: Attempt['result']) {
   }
 }
 
-function TaskCard({ task, assignee, sessionId, revision, sendCommand, onActionable }: {
+function TaskCard({ task, assignee, sessionId, revision, refreshVersion, hidden, sendCommand, onActionable }: {
   task: StaffTask
   assignee: StaffMember | undefined
   sessionId: string
   revision: number
+  refreshVersion: number
+  hidden: boolean
   sendCommand: StaffPanelProps['sendCommand']
   onActionable: StaffPanelProps['onActionable']
 }) {
   const [attempt, setAttempt] = useState<Attempt>()
   const latestAttempt = useRef<Attempt>(undefined)
+  const latestRefresh = useRef(refreshVersion)
+  latestRefresh.current = refreshVersion
   const [note, setNote] = useState('')
   const firstControl = useRef<HTMLButtonElement>(null)
   const phaseAttempt = attempt?.taskStatus === task.status ? attempt.result : undefined
   const pending = phaseAttempt?.status === 'pending' || phaseAttempt?.status === 'accepted'
+    || (phaseAttempt?.status === 'unconfirmed' && attempt?.refreshVersion === refreshVersion)
   const active = task.status === 'assigned' || task.status === 'acknowledged'
   const enabled = !!sendCommand && assignee?.checkedIn === true && !pending
 
@@ -164,7 +171,8 @@ function TaskCard({ task, assignee, sessionId, revision, sendCommand, onActionab
     const previous = latestAttempt.current
     if (!sendCommand || !assignee?.checkedIn || !active || (
       previous?.taskStatus === task.status &&
-      (previous.result.status === 'pending' || previous.result.status === 'accepted')
+      (previous.result.status === 'pending' || previous.result.status === 'accepted' ||
+        (previous.result.status === 'unconfirmed' && previous.refreshVersion === refreshVersion))
     )) return
 
     const submission: Attempt = { taskStatus: task.status, result: { status: 'pending' } }
@@ -177,12 +185,12 @@ function TaskCard({ task, assignee, sessionId, revision, sendCommand, onActionab
       result = { status: 'unconfirmed' }
     }
     if (latestAttempt.current !== submission) return
-    const settled = { ...submission, result }
+    const settled = { ...submission, result, refreshVersion: latestRefresh.current }
     latestAttempt.current = settled
     setAttempt(settled)
   }
 
-  return <article className="staff-task">
+  return <article className="staff-task" hidden={hidden}>
     <h3>{taskLabels[task.type]} · {task.tableLabel}</h3>
     <p>Assigned to {assignee?.name ?? task.assigneeStaffId}{assignee?.role && ' · ' + assignee.role}</p>
     <p>{task.reason}</p>
@@ -219,7 +227,10 @@ function TaskCard({ task, assignee, sessionId, revision, sendCommand, onActionab
   </article>
 }
 
-function StaffSession({ sessionId, revision, tasks, staff, sendCommand, onActionable }: StaffPanelProps) {
+function StaffSession({ sessionId, revision, refreshVersion = revision, tasks, staff, sendCommand, onActionable }: StaffPanelProps) {
+  const [selectedId, setSelectedId] = useState('')
+  const selected = staff.find(member => member.id === selectedId) ?? staff.find(member => member.checkedIn) ?? staff[0]
+  const assigned = tasks.filter(task => task.assigneeStaffId === selected?.id)
   const deliveries = useRef(new Set<string>())
   function recordFirstActionable(event: StaffActionableEvent) {
     if (!onActionable || deliveries.current.has(event.taskId)) return
@@ -229,14 +240,19 @@ function StaffSession({ sessionId, revision, tasks, staff, sendCommand, onAction
 
   return <section className="staff-panel" aria-label="Staff tasks">
     <h2>Staff tasks</h2>
-    {tasks.length === 0 && <p>No committed staff tasks</p>}
+    {staff.length > 0 && <label>Server <select value={selected?.id ?? ''} onChange={event => setSelectedId(event.target.value)}>
+      {staff.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
+    </select></label>}
+    {assigned.length === 0 && <p>No committed staff tasks</p>}
     {tasks.map(task => <TaskCard
       key={task.id}
       task={task}
       assignee={staff.find(member => member.id === task.assigneeStaffId)}
+      hidden={task.assigneeStaffId !== selected?.id}
       sessionId={sessionId}
       revision={revision}
-      sendCommand={sendCommand}
+      refreshVersion={refreshVersion}
+      sendCommand={task.assigneeStaffId === selected?.id ? sendCommand : undefined}
       onActionable={onActionable ? recordFirstActionable : undefined}
     />)}
   </section>

@@ -13,7 +13,7 @@ const assignment: StaffTask = {
   physicalOutcome: { status: 'pending' },
 }
 
-type Snapshot = Pick<StaffPanelProps, 'sessionId' | 'revision' | 'staff' | 'tasks'>
+type Snapshot = Pick<StaffPanelProps, 'sessionId' | 'revision' | 'refreshVersion' | 'staff' | 'tasks'>
 const initial: Snapshot = {
   sessionId: 'ses_fixture',
   revision: 12,
@@ -110,7 +110,9 @@ test('reports the first visible actionable committed assignment with task and in
 
 test('commands lock while pending and only committed snapshots advance task and physical outcome', async ({ page }) => {
   await openHarness(page)
-  const committed = { ...initial, tasks: [assignment] }
+  const committed = { ...initial, tasks: [assignment], staff: [
+    ...initial.staff, { id: 'stf_ben', name: 'Ben', role: 'server', checkedIn: true },
+  ] }
   await page.evaluate(snapshot => window.staffHarness.show(snapshot), committed)
   const ack = page.getByRole('button', { name: 'Acknowledge' })
   await ack.click()
@@ -124,6 +126,11 @@ test('commands lock while pending and only committed snapshots advance task and 
   await expect(page.getByRole('status')).toContainText('Awaiting updated task snapshot')
   await expect(ack).toBeDisabled()
   await expect(page.getByText('Assigned', { exact: true })).toBeVisible()
+  await page.getByLabel('Server').selectOption('stf_ben')
+  await expect(ack).toHaveCount(0)
+  await page.getByLabel('Server').selectOption('stf_aisha')
+  await expect(ack).toBeDisabled()
+  expect(await page.evaluate(() => window.staffHarness.commands.length)).toBe(1)
 
   const acknowledged: StaffTask = { ...assignment, status: 'acknowledged' }
   await page.evaluate(snapshot => window.staffHarness.show(snapshot), {
@@ -143,6 +150,12 @@ test('commands lock while pending and only committed snapshots advance task and 
   await page.evaluate(() => window.staffHarness.finish({ status: 'unconfirmed' }))
   await expect(page.getByRole('status')).toContainText('Unconfirmed')
   await expect(page.getByText('Acknowledged', { exact: true })).toBeVisible()
+  await expect(report).toBeDisabled()
+  expect(await page.evaluate(() => window.staffHarness.commands.length)).toBe(3)
+  await page.evaluate(snapshot => window.staffHarness.show(snapshot), {
+    ...committed, revision: 13, refreshVersion: 14, tasks: [acknowledged],
+  })
+  await expect(report).toBeEnabled()
   expect(await page.evaluate(() => window.staffHarness.commands.at(-1))).toEqual({
     type: 'report-done',
     outcome: 'table_ready',

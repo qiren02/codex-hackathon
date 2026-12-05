@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useReducer, useState } from 'react'
-import { Canvas, useThree } from '@react-three/fiber'
+import type { ComponentRef } from 'react'
+import { Canvas } from '@react-three/fiber'
 import { Html, OrbitControls } from '@react-three/drei'
 import { fixtureSnapshot } from './fixture'
 import { apiBase, projectSnapshot, readShared, sendSharedCommand } from './adapter'
@@ -17,13 +18,24 @@ const footage = [
 const supportsWebGL = !!document.createElement('canvas').getContext('webgl2')
 const tabs = ['Twin', 'Live Feed', 'Raw Data'] as const
 
-function CameraReset({ version }: { version: number }) {
-  const camera = useThree(state => state.camera)
+function FloorCamera({ version, target }: { version: number; target: [number, number, number] }) {
+  const controls = useRef<ComponentRef<typeof OrbitControls>>(null)
+  const [x, y, z] = target
   useLayoutEffect(() => {
-    camera.position.set(10, 11, 12)
-    camera.lookAt(0, 0, 0)
-  }, [camera, version])
-  return null
+    const orbit = controls.current
+    if (!orbit) return
+    const damping = orbit.enableDamping
+    orbit.enableDamping = false
+    orbit.update()
+    orbit.reset()
+    orbit.enableDamping = damping
+  }, [version])
+  useLayoutEffect(() => {
+    controls.current?.target.set(x, y, z)
+    controls.current?.update()
+  }, [x, y, z, version])
+
+  return <OrbitControls ref={controls} enableDamping minDistance={5} maxDistance={23} maxPolarAngle={Math.PI / 2.18} />
 }
 
 function App() {
@@ -41,6 +53,7 @@ function App() {
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState('')
   const [connectionError, setConnectionError] = useState('')
+  const [refreshVersion, setRefreshVersion] = useState(0)
   const [command, setCommand] = useState<{
     session: string; startedRevision: number; needsRefresh?: boolean
     result: CommandResult | { status: 'pending' }
@@ -77,6 +90,7 @@ function App() {
         }
         setCommand(previous => previous?.session === raw.session_id && previous.needsRefresh
           ? { ...previous, needsRefresh: false } : previous)
+        setRefreshVersion(version => version + 1)
         setConnectionError('')
       } catch {
         if (!controller.signal.aborted) setConnectionError('Shared state refresh failed. The last view may be stale.')
@@ -128,6 +142,7 @@ function App() {
   }
   const selected = tables.find(table => table.id === view.entityId)
   const decision = snapshot.ranking?.find(work => work.id === view.workId) ?? snapshot.unranked?.find(work => work.id === view.workId)
+  const selectedTask = tasks.find(task => task.id === view.taskId)
   const evidenceId = selected?.evidenceId
   const tableId = selected?.id
   const evidenceSession = snapshot.sessionId
@@ -198,8 +213,7 @@ function App() {
                 <color attach="background" args={['#142726']} />
                 <ambientLight intensity={1.6} />
                 <directionalLight position={[2, 8, 4]} intensity={2} />
-                <CameraReset version={cameraVersion} />
-                <OrbitControls target={target} enableDamping minDistance={5} maxDistance={23} maxPolarAngle={Math.PI / 2.18} />
+                <FloorCamera version={cameraVersion} target={target} />
                 <FloorSurface width={room.width} depth={room.depth} />
                 {entrance && <group position={[entrance.position.x - room.width / 2, 0, entrance.position.z - room.depth / 2]}>
                   <Html portal={{ current: labelLayer }} center position={[0, .5, 0]}>
@@ -279,8 +293,22 @@ function App() {
               {selected?.provenance && <p>Table observation source {selected.provenance}</p>}
               {selectedEvidence && <p>Camera {selectedEvidence.camera_id} · Source time {selectedEvidence.video_time_s.toFixed(1)} s · {selectedEvidence.source_kind}</p>}
               {selected?.evidenceCrop && <img className="crop" src={apiBase + selected.evidenceCrop} alt={`Evidence for ${selected.name}`} />}
-              {selected && !decision && snapshot.ranking?.filter(work => work.entityId === selected.id).map(work =>
-                <p key={work.id}>{work.title}. {work.reason}</p>)}
+              {selected && !decision && !view.taskId && [...(snapshot.ranking ?? []), ...(snapshot.unranked ?? [])]
+                .filter(work => work.entityId === selected.id).map(work =>
+                  <button key={work.id} onClick={() => dispatch({ type: 'select', entityId: selected.id, workId: work.id })}>
+                    {work.title} · {work.holdReason ?? work.reason}
+                  </button>)}
+              {selected && !decision && !view.taskId && tasks.filter(task => task.tableId === selected.id).map(task =>
+                <button key={task.id} onClick={() => dispatch({ type: 'select', entityId: selected.id, workId: null, taskId: task.id })}>
+                  {task.type.replaceAll('_', ' ')} · {task.status.replaceAll('_', ' ')}
+                </button>)}
+              {selectedTask && <>
+                <p>{selectedTask.type.replaceAll('_', ' ')} · {selectedTask.status.replaceAll('_', ' ')}</p>
+                <p>{selectedTask.reason}</p>
+                {selectedTask.reportedOutcome && <p>Staff report: {selectedTask.reportedOutcome.replaceAll('_', ' ')}</p>}
+                {selectedTask.physicalOutcome && <p>Physical outcome: {selectedTask.physicalOutcome.status.replaceAll('_', ' ')}
+                  {selectedTask.physicalOutcome.provenance === 'simulation' && ' · simulated'}</p>}
+              </>}
               {!!decision?.evidenceIds?.length && <p>Decision evidence: {decision.evidenceIds.join(', ')}</p>}
               {decision && !decision.verification && <p>Independent verification not run.</p>}
               {decision?.holdReason && <p>Hold reason: {decision.holdReason}</p>}
@@ -289,7 +317,7 @@ function App() {
             </section>}
           </section>
           <section className="queue" aria-label="Staff work" hidden={!staffVisible}>
-            <StaffPanel sessionId={snapshot.sessionId} revision={snapshot.revision}
+            <StaffPanel sessionId={snapshot.sessionId} revision={snapshot.revision} refreshVersion={refreshVersion}
               staff={staff} tasks={tasks} sendCommand={apiBase && snapshot.raw && !connectionError ? sendStaffCommand : undefined}
               onActionable={setDelivery} />
             {tasks.filter(task => task.type === 'clear_table').map(task => {

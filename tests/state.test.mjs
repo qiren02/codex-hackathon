@@ -68,3 +68,22 @@ test('projects the contract venue and F1 snapshot without inventing readiness or
   assert.equal(replayView.tables.find(table => table.id === 'tbl_02').readiness, 'Not assessed')
   assert.equal(replayView.ranking, null)
 })
+
+test('manual task selection keeps its outcome, then returns to the table or overview as records disappear', () => {
+  const tables = [{ id: 'table-2' }, { id: 'table-4' }]
+  const first = { ...before, tables, raw: { tasks: [{ task_id: 'tsk_01', status: 'assigned' }] } }
+  let state = updateView(initialView, { type: 'snapshot', snapshot: first })
+  state = updateView(state, { type: 'select', entityId: 'table-2', workId: null, taskId: 'tsk_01' })
+  state = updateView(state, { type: 'snapshot', snapshot: {
+    ...first, revision: 2, raw: { tasks: [{ task_id: 'tsk_01', status: 'resolved' }] },
+  } })
+  assert.equal(state.taskId, 'tsk_01')
+  assert.equal(state.entityId, 'table-2')
+  state = updateView(state, { type: 'snapshot', snapshot: { ...first, revision: 3, raw: { tasks: [] } } })
+  assert.equal(state.taskId, null)
+  assert.equal(state.entityId, 'table-2')
+  state = updateView(state, { type: 'snapshot', snapshot: { ...first, revision: 4, tables: [tables[1]] } })
+  assert.equal(state.mode, 'overview')
+  assert.equal(state.entityId, null)
+  assert.equal(state.cameraEntityId, null)
+})

@@ -71,7 +71,7 @@ test('connected UI waits for ranked and committed snapshots and drops a retired 
   state = raw
   await page.getByRole('button', { name: 'Staff tasks' }).click()
   const staff = page.getByRole('region', { name: 'Staff work' })
-  await expect(staff.getByText(/Aisha/).first()).toBeVisible()
+  await expect(staff.getByText(/Assigned to Aisha/)).toBeVisible()
   await expect(staff.getByRole('button', { name: 'Report clearing done' })).toBeVisible()
   await page.getByRole('button', { name: 'Staff tasks' }).click()
 

@@ -49,15 +49,15 @@ const f1 = example<FixtureState>('**F1 — fixture contextual operations:**')
 const r1 = example<FixtureState>('**R1 — real Oshxona replay')
 const evidence = example<{ evidence_id: string }[]>('Evidence resources for F1')
 
-async function connect(page: Page, state: () => FixtureState, availabilityRevision?: number) {
+async function connect(page: Page, state: () => FixtureState, revisions: Record<string, number> = {}) {
   const posts: { path: string; body: Record<string, unknown> }[] = []
   await page.route('**/contract-api/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname.replace('/contract-api', '')
     if (request.method() === 'POST') {
       posts.push({ path, body: request.postDataJSON() })
-      if (path === '/staff/stf_ben/availability' && availabilityRevision != null) {
-        await route.fulfill({ json: { revision: availabilityRevision } })
+      if (revisions[path] != null) {
+        await route.fulfill({ json: { revision: revisions[path] } })
         return
       }
     } else if (request.method() === 'GET') {
@@ -180,7 +180,7 @@ test('F1b renders the supplied rank when a ready four-top can seat the same wait
 
 test('Ben availability waits for the snapshot and preserves the committed T2 assignee when T1 is assigned', async ({ page }) => {
   let state = f1
-  const posts = await connect(page, () => state, 21)
+  const posts = await connect(page, () => state, { '/staff/stf_ben/availability': 21 })
   await page.getByRole('button', { name: 'Staff tasks' }).click()
   const staff = page.getByRole('region', { name: 'Staff work' })
   const markAvailable = staff.getByRole('button', { name: 'Mark available · Ben' })
@@ -229,12 +229,16 @@ test('Ben availability waits for the snapshot and preserves the committed T2 ass
       ? { ...table, open_candidate_ids: [], open_task_ids: ['tsk_02'] } : table),
     tasks: [...f1.tasks, task],
   }
-  await expect(staff.getByRole('article')).toHaveCount(2)
+  await expect(t2.getByText(/Assigned to Aisha/)).toBeVisible()
+  await expect(t2.getByRole('button', { name: 'Report clearing done' })).toBeEnabled()
+  await staff.getByLabel('Server').selectOption('stf_ben')
   const t1 = staff.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Clear table · T1' }) })
   await expect(t1.getByText(/Assigned to Ben/)).toBeVisible()
   await expect(t1.getByRole('button', { name: 'Acknowledge' })).toBeEnabled()
+  await expect(t2).toHaveCount(0)
+  await expect(staff.getByRole('article')).toHaveCount(1)
+  await staff.getByLabel('Server').selectOption('stf_aisha')
   await expect(t2.getByText(/Assigned to Aisha/)).toBeVisible()
-  await expect(t2.getByRole('button', { name: 'Report clearing done' })).toBeEnabled()
   expect(posts).toHaveLength(1)
 })
 
@@ -269,4 +273,100 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
   await expect(owner.getByText('Source time 0–30 s')).toBeVisible()
   await expect(owner.getByText(/Review clearing handoffs|reset delay|table mix mismatch/)).toHaveCount(0)
   expect(posts).toEqual([])
+})
+
+test('T1 committed readiness reaches staff, with report and later evidence separate', async ({ page }) => {
+  const sessionId = 'ses_20261204T040000_a108'
+  const staffId = 'stf_aisha'
+  const taskId = 'tsk_01'
+  const incidentId = 'inc_01'
+  const { candidate_id, decision_id } = f1.tasks[0]
+  let state: FixtureState = {
+    ...r1, session_id: sessionId, revision: 1, replay_id: null, mode: 'fixture', footage_kind: 'none',
+    dispatch_hold: { hold: false },
+    staff: [{ staff_id: staffId, name: 'Aisha', role: 'server', checked_in: true, available: true, eligible_for_new_task: true }],
+  }
+  const ackPath = `/tasks/${taskId}/ack`
+  const reportPath = `/tasks/${taskId}/report-done`
+  const posts = await connect(page, () => state, { [ackPath]: 3, [reportPath]: 4 })
+  await page.getByRole('button', { name: 'Staff tasks' }).click()
+  const staff = page.getByRole('region', { name: 'Staff work' })
+  await expect(staff.getByText('No committed staff tasks')).toBeVisible()
+
+  const readyCheck: FixtureState['tasks'][number] = {
+    task_id: taskId, candidate_id, decision_id, incident_id: incidentId,
+    table_id: 'tbl_01', assignee_staff_id: staffId, task_type: 'readiness_check', status: 'assigned',
+    reason: 'Fixture cue suggests the party may be leaving', created_video_s: 13.1,
+    evidence_ids: ['evd_0000000000000001'], physical_outcome: { status: 'pending' },
+  }
+  const observedStart = Date.now()
+  state = { ...state, revision: 2, tasks: [readyCheck], staff: state.staff.map(member => ({
+    ...member, committed_task_id: taskId, eligible_for_new_task: false,
+  })) }
+  const card = staff.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Check readiness · T1' }) })
+  const ack = card.getByRole('button', { name: 'Acknowledge' })
+  await expect(ack).toBeEnabled()
+  const delivery = staff.getByText(/First actionable render:/)
+  await expect(delivery).toContainText(taskId)
+  const renderedAt = (await delivery.innerText()).match(/\d{4}-\d{2}-\d{2}T[^\s]+Z/)?.[0]
+  expect(Date.parse(renderedAt ?? '')).toBeGreaterThanOrEqual(observedStart)
+  expect(Date.parse(renderedAt ?? '')).toBeLessThanOrEqual(Date.now())
+
+  await ack.click()
+  await expect(ack).toBeDisabled()
+  expect(posts[0]).toMatchObject({ path: ackPath, body: { session_id: sessionId, staff_id: staffId } })
+  await expect(card.getByRole('button', { name: 'Report table ready', exact: true })).toHaveCount(0)
+
+  state = { ...state, revision: 3, tasks: [{ ...readyCheck, status: 'acknowledged' }] }
+  await card.getByRole('button', { name: 'Report table ready', exact: true }).click()
+  await expect(card.getByText('Awaiting updated task snapshot…')).toBeVisible()
+  expect(posts[1]).toMatchObject({ path: reportPath, body: { session_id: sessionId, staff_id: staffId, outcome: 'table_ready' } })
+
+  const completed = { ...readyCheck, status: 'completed' as const, reported: { outcome: 'table_ready' as const } }
+  state = { ...state, revision: 4, tasks: [completed], staff: state.staff.map(member => ({
+    ...member, committed_task_id: null, eligible_for_new_task: true,
+  })) }
+  await expect(card.getByText('Completed', { exact: true })).toBeVisible()
+  await expect(card.getByText('Table ready', { exact: true })).toBeVisible()
+  await expect(card.getByText('Awaiting evidence')).toBeVisible()
+  await expect(staff.getByText('Aisha · Eligible for new work')).toBeVisible()
+
+  state = { ...state, revision: 5, tasks: [{ ...completed, physical_outcome: {
+    status: 'resolved', evidence_id: 'evd_0000000000000009', provenance: 'simulation',
+  } }] }
+  await expect(card.getByText('Simulated outcome · Verified from evidence')).toBeVisible()
+  await expect(card.getByText('Completed', { exact: true })).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Acknowledge' })).toHaveCount(0)
+})
+
+test('table selection lists ranked, held, and committed work without choosing a task', async ({ page }) => {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function (type: string, ...args: unknown[]) {
+      if (type.startsWith('webgl')) return null
+      return Reflect.apply(getContext, this, [type, ...args])
+    } as typeof getContext
+  })
+  const onT2 = { candidate_id: 'cnd_03', table_id: 'tbl_02', task_type: 'guest_check',
+    status: 'pending', reason: 'Check on the guest', task_id: null }
+  const held = { ...onT2, candidate_id: 'cnd_04', task_type: 'readiness_check', hold_reason: 'Waiting for fresh evidence' }
+  let state: FixtureState = {
+    ...f1,
+    candidates: [...f1.candidates, onT2, held],
+    ranking: { ...f1.ranking!, candidate_ids: [...f1.ranking!.candidate_ids, onT2.candidate_id],
+      items: [...f1.ranking!.items, { candidate_id: onT2.candidate_id, reason: onT2.reason, rank: 2, evidence_ids: [] }] },
+  }
+  await connect(page, () => state)
+  await page.getByRole('region', { name: 'Restaurant floor' }).getByRole('button', { name: /T2, 4 seats/ }).click()
+  const details = page.getByRole('region', { name: 'Details' })
+  await expect(details.getByRole('button', { name: /Assist guests at T2/ })).toBeVisible()
+  await expect(details.getByRole('button', { name: /Waiting for fresh evidence/ })).toBeVisible()
+  await details.getByRole('button', { name: 'clear table · acknowledged' }).click()
+  await expect(details.getByText('clear table · acknowledged', { exact: true })).toBeVisible()
+
+  state = { ...state, revision: state.revision + 1, tasks: state.tasks.map(task => ({
+    ...task, status: 'resolved', physical_outcome: { status: 'resolved', provenance: 'simulation' },
+  })) }
+  await expect(details.getByText('clear table · resolved', { exact: true })).toBeVisible()
+  await expect(details.getByText('Physical outcome: resolved · simulated')).toBeVisible()
 })

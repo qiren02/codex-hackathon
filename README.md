@@ -51,4 +51,4 @@ npm run test:contract
 npm run build
 ```
 
-The contract browser test supplies documented snapshots through intercepted HTTP routes. It tests the frontend integration path. Live Part A/C behavior and real replay timing require a separate run.
+Run the full [Part B eval suite](docs/part-b-evals.md) with `npm run eval:part-b`. The contract browser test supplies documented snapshots through intercepted HTTP routes. It tests the frontend integration path. Live Part A/C behavior and real replay timing require a separate run.

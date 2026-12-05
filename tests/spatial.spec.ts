@@ -44,3 +44,57 @@ test('floor remains usable when WebGL is unavailable', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Table 04, 4 seats/ })).toHaveAttribute('aria-pressed', 'true')
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 })
+
+test('sample answers and both recorded clips stay labeled and independent of Twin state', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('textbox', { name: 'Question' }).fill('Why is this table first?')
+  await page.getByRole('button', { name: 'Ask', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Ask the agent' }).getByRole('status'))
+    .toContainText(/Fixture answer.*Clear Table 02/)
+  await page.getByRole('textbox', { name: 'Question' }).fill('Forecast sales')
+  await page.getByRole('button', { name: 'Ask', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Ask the agent' }).getByRole('status'))
+    .toContainText('can answer sample questions')
+
+  await page.getByRole('button', { name: 'Live Feed' }).click()
+  await expect(page.getByText('Sample replay', { exact: true })).toBeVisible()
+  const video = page.locator('video')
+  for (const option of ['0', '1']) {
+    await page.getByLabel('Clip').selectOption(option)
+    await video.evaluate(async element => {
+      const player = element as HTMLVideoElement
+      player.muted = true
+      await player.play()
+    })
+    await expect.poll(() => video.evaluate(element => (element as HTMLVideoElement).currentTime)).toBeGreaterThan(0)
+  }
+  await page.getByRole('button', { name: 'Raw Data' }).click()
+  const state = JSON.parse(await page.locator('pre').innerText())
+  expect(state).toMatchObject({ mode: 'fixture', revision: 1, waiting_parties: [] })
+})
+
+test('Home restores the initial camera after panning and zooming', async ({ page }) => {
+  await page.goto('/')
+  const floor = page.getByRole('region', { name: 'Restaurant floor' })
+  await expect(floor.locator('.table-label strong')).toHaveCount(3)
+  const canvas = floor.locator('canvas')
+  await canvas.hover()
+  const label = floor.locator('.table-label').filter({ hasText: 'Table 02' })
+  const initial = await label.boundingBox()
+  if (!initial) throw new Error('Table 02 label is missing in overview')
+  const distanceToInitial = async () => {
+    const current = await label.boundingBox()
+    return current ? Math.hypot(current.x - initial.x, current.y - initial.y) : Infinity
+  }
+  const bounds = await canvas.boundingBox()
+  if (!bounds) throw new Error('Restaurant canvas is unavailable')
+  await page.mouse.wheel(0, -500)
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+  await page.mouse.down({ button: 'right' })
+  await page.mouse.move(bounds.x + bounds.width / 2 + 100, bounds.y + bounds.height / 2 + 50, { steps: 8 })
+  await page.mouse.up({ button: 'right' })
+  await expect.poll(distanceToInitial).toBeGreaterThan(10)
+  await page.getByRole('button', { name: 'Home' }).click()
+  await expect(floor).toHaveAttribute('data-focus', 'overview')
+  await expect.poll(distanceToInitial).toBeLessThan(2)
+})
