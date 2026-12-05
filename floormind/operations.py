@@ -14,15 +14,19 @@ from .task_lifecycle import (
 
 
 class FixturePolicy:
-    """The signed clearing rules exercised against labeled test-harness inputs."""
+    """The operation rules exercised against labeled test-harness inputs."""
 
     @staticmethod
     def can_propose(context):
+        if context.get("task_type") == "readiness_check":
+            return []
         table = context["table"]
         return [] if (table["occupancy"], table["readiness"]) == ("vacant", "needs_clearing") else ["obsolete"]
 
     @staticmethod
     def can_assign(context):
+        if context.get("task_type") == "readiness_check":
+            return []
         verification = context["candidate"]["verification"]
         return [] if verification and verification["origin"] == "test_harness" else ["verification_required"]
 

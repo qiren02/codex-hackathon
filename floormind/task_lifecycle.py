@@ -37,9 +37,15 @@ def record_candidate(tx, body, hold_reason=None):
     tx.runtime.setdefault("candidate_outcomes", {})[candidate["candidate_id"]] = body["expected_outcome"]
     tx.state["candidates"].append(candidate)
     tx.table(candidate["table_id"])["open_candidate_ids"].append(candidate["candidate_id"])
-    tx.emit("candidate_proposed", "agent", "inferred", candidate.copy())
+    tx.emit("candidate_proposed", "agent", assignment_provenance(tx, candidate), candidate.copy())
     tx.bump("candidate_rev")
     return candidate
+
+
+def assignment_provenance(tx, candidate):
+    if tx.state["mode"] == "fixture" and candidate["task_type"] == "readiness_check":
+        return "simulation"
+    return "inferred"
 
 
 def commit_assignment(tx, candidate, decision, staff, baseline):
@@ -59,7 +65,7 @@ def commit_assignment(tx, candidate, decision, staff, baseline):
                 expected_outcome=tx.runtime["candidate_outcomes"][candidate_id],
                 reported={"outcome": None, "at": None}, resolution_evidence_id=None,
                 physical_outcome=physical_outcome("pending"), created_video_s=tx.state["video_time_s"],
-                provenance="inferred")
+                provenance=assignment_provenance(tx, candidate))
     tx.runtime.setdefault("task_baselines", {})[task_id] = baseline["evidence_id"]
     candidate.update(status="dispatched", task_id=task_id, hold_reason=None)
     tx.state["tasks"].append(task)
@@ -68,7 +74,7 @@ def commit_assignment(tx, candidate, decision, staff, baseline):
     table["open_task_ids"].append(task_id)
     staff.update(committed_task_id=task_id, eligible_for_new_task=False)
     decision["commit_result"] = "assigned"
-    tx.emit("task_assigned", "agent", "inferred", {**task, "committed_at": timestamp(tx.now)})
+    tx.emit("task_assigned", "agent", task["provenance"], {**task, "committed_at": timestamp(tx.now)})
     tx.bump("candidate_rev")
     tx.bump("staff_rev")
     return {"result": "assigned", "candidate_id": candidate_id, "task_id": task_id}

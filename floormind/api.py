@@ -15,6 +15,7 @@ from .owner_summary import record_owner_summary
 from .perception import check_feed_wall_time, observe, projected_state
 
 from .state import Rejected, Store, new_session, utc_now
+from .timed_readiness import register_timed_readiness
 from .world import dispatch_hold, party_input, staff_available, staff_checkin
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -188,6 +189,7 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
     add_command(app, "/owner/summary", record_owner_summary, actor="agent", provenance="inferred", maintain=False)
 
     register_operations(app, add_command, operation_policy)
+    register_timed_readiness(app, operation_policy)
 
     if configure:
         configure(app)
