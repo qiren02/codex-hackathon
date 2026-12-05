@@ -78,3 +78,5 @@ label{display:block;margin-top:.75rem}
 .table-label.anchored.replay-table::after{top:calc(100% + 22px)}
 .operator-review{margin-top:1rem;padding-top:.75rem;border-top:1px solid #55716c}
 .operator-review button{margin-top:.5rem}
+.staff-drill-button,.staff-drill-prompt button{border-color:var(--accent)}
+.staff-drill-prompt button{margin-top:.5rem}

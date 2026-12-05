@@ -341,9 +341,9 @@ def register_demo_replay(app, base_url):
                     return JSONResponse(cached[1], status_code=cached[0])
                 if tx.state is None or source_id != tx.session_id:
                     return wrong_session(tx)
-                source = tx.state if ended_real_replay(tx.state) else None
-                if source is None:
-                    return error_response(tx, 422, "rejected", reasons=["ended_replay_required"])
+                source = tx.state
+                if not real_replay(source):
+                    return error_response(tx, 422, "rejected", reasons=["real_replay_required"])
                 layout = app.state.venues.get(source["venue_id"])
                 replay = next((item for item in layout["camera"]["replays"]
                                if item["replay_id"] == source["replay_id"]), None) if layout else None
@@ -379,9 +379,12 @@ def is_demo_worker(app, request):
     return expected is not None and compare_digest(token.encode(), expected.encode())
 
 
+def real_replay(state):
+    return state["mode"] == "replay" and state["footage_kind"] == "real"
+
+
 def ended_real_replay(state):
-    return (state["mode"] == "replay" and state["footage_kind"] == "real"
-            and state["feed"]["status"] == "ended")
+    return real_replay(state) and state["feed"]["status"] == "ended"
 
 
 def staff_drill_source(tx):
@@ -390,7 +393,7 @@ def staff_drill_source(tx):
         return None
     row = tx.db.execute("SELECT state FROM sessions WHERE session_id = ?", (source_id,)).fetchone()
     source = json.loads(row["state"]) if row else None
-    if source and source["venue_id"] == tx.state["venue_id"] and ended_real_replay(source):
+    if source and source["venue_id"] == tx.state["venue_id"] and real_replay(source):
         return source
     return None
 

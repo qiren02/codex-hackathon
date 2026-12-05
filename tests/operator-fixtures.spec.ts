@@ -616,7 +616,7 @@ test('Twin and Live Feed share the matching corrected replay clock across tabs',
 
   state = { ...state, feed: { ...state.feed!, status: 'ended' } }
   await expect(liveFeed.getByRole('button', { name: 'Play Live Feed feed' })).toBeDisabled()
-  await expect(liveFeed.getByRole('button', { name: 'Start staff drill' })).toHaveCount(0)
+  await expect(liveFeed.getByRole('button', { name: 'Open simulated T2 check' })).toHaveCount(0)
 
   state = { ...state, session_id: 'ses_unmapped_replay', replay_id: 'unmapped' }
   await expect(liveFeed.getByText('Matching CCTV replay unavailable')).toBeVisible()
@@ -624,26 +624,35 @@ test('Twin and Live Feed share the matching corrected replay clock across tabs',
   await expect(video).toHaveCount(0)
 })
 
-test('ended demo opens an explicitly labeled staff drill and restarts CCTV without resetting history', async ({ page }) => {
+for (const { status, delayed, label } of [
+  { status: 'ended', delayed: false, label: 'ended replay' },
+  { status: 'playing', delayed: false, label: 'active replay' },
+  { status: 'playing', delayed: true, label: 'active replay with delayed demo controls' },
+] as const) {
+test(`Staff tasks opens an actionable simulation from ${label} and returns to CCTV`, async ({ page }) => {
   const camera = {
     replays: [{ replay_id: 'xynese_202812', time_scale: 1.4, usable_until_s: 24.25 }],
   }
-  const ended: Snapshot = {
+  const replay: Snapshot = {
     ...r1, ranking: { ...f1.ranking!, items: [] }, replay_id: 'xynese_202812',
-    feed: { status: 'ended', last_new_frame_video_s: 33.76, playback_speed: 1 },
+    feed: { status, last_new_frame_video_s: status === 'ended' ? 33.76 : 5, playback_speed: 1 },
   }
   const restarted: Snapshot = {
-    ...ended, session_id: 'ses_restart', revision: 1,
+    ...replay, session_id: 'ses_restart', revision: 1,
     feed: { status: 'playing', last_new_frame_video_s: 0, playback_speed: 1 },
   }
   const staffDrill: Snapshot = {
     ...f1, staff: f1.staff.filter(member => member.staff_id === 'stf_aisha'),
     tasks: f1.tasks.map(task => ({ ...task, task_type: 'readiness_check', status: 'assigned' })),
   }
-  let state: Snapshot = { ...ended, revision: ended.revision - 1, ranking: null }
+  const task = staffDrill.tasks[0]
+  const ackPath = `/tasks/${task.task_id}/ack`
+  let state: Snapshot = { ...replay, revision: replay.revision - 1, ranking: null }
   let drillEnabled = false
+  let enableDemoControls: () => void = () => {}
+  const demoControlsReady = delayed ? new Promise<void>(resolve => { enableDemoControls = resolve }) : Promise.resolve()
   const posts: { path: string; body: Record<string, unknown> }[] = []
-  await page.route('**/contract-api/**', route => {
+  await page.route('**/contract-api/**', async route => {
     const req = route.request()
     const path = new URL(req.url()).pathname.replace('/contract-api', '')
     if (req.method() === 'POST') {
@@ -654,6 +663,9 @@ test('ended demo opens an explicitly labeled staff drill and restarts CCTV witho
       } else if (path === '/demo/replay/restart') {
         drillEnabled = false
         state = { ...restarted, session_id: `ses_restart_${posts.length}` }
+      } else if (path === ackPath) {
+        state = { ...state, revision: state.revision + 1,
+          tasks: state.tasks.map(item => item.task_id === task.task_id ? { ...item, status: 'acknowledged' } : item) }
       } else {
         return route.fulfill({ status: 404, json: {} })
       }
@@ -665,22 +677,31 @@ test('ended demo opens an explicitly labeled staff drill and restarts CCTV witho
       case '/events': return route.fulfill({ json: { session_id: state.session_id, events: [
         { type: 'session_started', payload: { label: drillEnabled ? 'Staff drill · simulated T2 departure and readiness' : 'Recorded Xynese CCTV' } },
       ] } })
-      case '/demo/replay': return route.fulfill({ json: {
-        reset_enabled: true, restart_enabled: true, staff_drill_enabled: true, staff_drill_active: drillEnabled,
-      } })
+      case '/demo/replay':
+        await demoControlsReady
+        return route.fulfill({ json: {
+          reset_enabled: true, restart_enabled: true, staff_drill_enabled: true, staff_drill_active: drillEnabled,
+        } })
       default: return route.fulfill({ status: 404, json: {} })
     }
   })
   await page.goto('/')
   const ranked = page.getByRole('region', { name: 'Ranked work' })
+  const staff = page.getByRole('region', { name: 'Staff work' })
   await expect(ranked.getByText('Queue unavailable')).toBeVisible()
   await expect(ranked.getByText('Operator review', { exact: true })).toBeVisible()
-  state = ended
+  state = replay
   await expect(ranked.getByText('No pending tasks')).toBeVisible()
   await ranked.getByRole('button', { name: 'Inspect CCTV replay' }).click()
   await expect(page.getByRole('region', { name: 'Live Feed', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Twin', exact: true }).click()
   await expect(page.getByText('Replay session · Recorded Xynese CCTV')).toBeVisible()
+  if (delayed) {
+    await page.getByRole('button', { name: 'Staff tasks', exact: true }).click()
+    await expect(staff.getByText('No committed staff tasks')).toBeVisible()
+    enableDemoControls()
+  }
+  await expect(page.getByRole('button', { name: 'Reset replay' })).toBeVisible()
   const confirmation = page.waitForEvent('dialog')
   const resetClick = page.getByRole('button', { name: 'Reset replay' }).click()
   const resetDialog = await confirmation
@@ -688,10 +709,17 @@ test('ended demo opens an explicitly labeled staff drill and restarts CCTV witho
   await resetDialog.dismiss()
   await resetClick
   expect(posts).toHaveLength(0)
-  await page.getByRole('button', { name: 'Start staff drill' }).click()
+  if (delayed) {
+    await staff.getByRole('button', { name: 'Open simulated T2 check' }).click()
+  } else {
+    await page.getByRole('button', { name: 'Staff tasks · simulation', exact: true }).click()
+  }
   await expect(page.getByText('Fixture session · Staff drill · simulated T2 departure and readiness')).toBeVisible()
-  const staff = page.getByRole('region', { name: 'Staff work' })
-  await expect(staff.getByRole('heading', { name: 'Check readiness · T2' })).toBeVisible()
+  const card = staff.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Check readiness · T2' }) })
+  await expect(card).toBeVisible()
+  await expect(card.getByText('Assigned to Aisha', { exact: false })).toBeVisible()
+  await card.getByRole('button', { name: 'Acknowledge' }).click()
+  await expect(card.getByText('Acknowledged', { exact: true })).toBeVisible()
   await expect(ranked).not.toBeVisible()
   await page.getByRole('button', { name: 'Return to CCTV' }).click()
   await expect(page.getByText('Replay session · Recorded Xynese CCTV')).toBeVisible()
@@ -699,12 +727,15 @@ test('ended demo opens an explicitly labeled staff drill and restarts CCTV witho
   await expect.poll(() => page.locator('video').evaluate(player => player.paused)).toBe(false)
 
   const returnedSession = state.session_id
-  state = { ...ended, session_id: returnedSession }
+  state = { ...replay, session_id: returnedSession, feed: { ...replay.feed!, status: 'ended' } }
+  await expect(page.getByRole('region', { name: 'Restaurant floor' }).getByText('Replay feed · ended')).toBeVisible()
   await page.getByRole('button', { name: 'Play Twin feed' }).click()
-  await expect.poll(() => posts.length).toBe(3)
+  await expect.poll(() => posts.length).toBe(4)
   expect(posts).toEqual([
-    { path: '/demo/replay/staff-drill', body: { session_id: ended.session_id, command_id: expect.stringMatching(/^cmd_/) } },
+    { path: '/demo/replay/staff-drill', body: { session_id: replay.session_id, command_id: expect.stringMatching(/^cmd_/) } },
+    { path: ackPath, body: { session_id: staffDrill.session_id, staff_id: task.assignee_staff_id, command_id: expect.stringMatching(/^cmd_/) } },
     { path: '/demo/replay/restart', body: { session_id: staffDrill.session_id, command_id: expect.stringMatching(/^cmd_/) } },
     { path: '/demo/replay/restart', body: { session_id: returnedSession, command_id: expect.stringMatching(/^cmd_/) } },
   ])
 })
+}

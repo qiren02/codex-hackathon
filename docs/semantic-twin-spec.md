@@ -77,7 +77,7 @@ Dynamic resource allocation is a core demo capability. When another role-eligibl
 ## Demo story and pass conditions
 
 - **R1 · Real perception.** Show supported seating changes from the Xynese replay, with corresponding table and evidence. Current footage does not establish departure or clearing. Readiness detection is disabled for this clip. Show monitoring gaps explicitly.
-- **Foreground staff drill.** After replay ends, offer an explicit switch to a labeled simulation. Show other tables as occupied and deliver a readiness check for T2 so staff can inspect whether it needs cleaning. Keep the staff report separate from any physical outcome. Return to CCTV to restart the original clip.
+- **Foreground staff drill.** Expose the labeled staff simulation in the empty Staff tasks view throughout the dedicated CCTV demo. Show other tables as occupied and deliver a readiness check for T2 so staff can inspect whether it needs cleaning. Keep the staff report separate from any physical outcome. Return to CCTV to restart the original clip.
 - **T1 · Readiness check.** Use labeled departure cues unless qualifying footage becomes available. Show real model decisions, guarded assignment, staff delivery and the matched wait case.
 - **F1b · Ready alternative.** Provide a suitable ready four-top in the matched case. Display the supplied rank and explanation without the unnecessary demand boost.
 - **O1 · Owner intelligence.** Show Part C’s compact summary of coverage, supported constraints and recommended next actions. Keep analytics and ROI calculations upstream.

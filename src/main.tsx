@@ -163,6 +163,9 @@ function App() {
   const isReplay = snapshot.raw?.mode === 'replay'
   const isRealReplay = isReplay && snapshot.raw?.footage_kind === 'real'
   const options = demoOptions?.sessionId === snapshot.sessionId ? demoOptions.options : null
+  const staff = snapshot.staff ?? []
+  const tasks = snapshot.tasks ?? []
+  const offerStaffDrill = isRealReplay && options?.staff_drill_enabled === true && !staff.length && !tasks.length
   const currentDemoAttempt = demoAttempt?.sourceSession === snapshot.sessionId ? demoAttempt : null
   const demoBusy = currentDemoAttempt?.result.status === 'pending' || currentDemoAttempt?.result.status === 'accepted'
   const activeDemoAction = demoAttempt?.result.status === 'accepted' && demoAttempt.result.sessionId === snapshot.sessionId
@@ -313,9 +316,9 @@ function App() {
   const demoDrillControl = isStaffDrill && options?.restart_enabled
     ? <button type="button" disabled={demoBusy || !!connectionError}
       onClick={() => void runDemoAction('restart')}>Return to CCTV</button>
-    : isRealReplay && replayFinished && options?.staff_drill_enabled
+    : offerStaffDrill
       ? <button type="button" disabled={demoBusy || !!connectionError}
-        onClick={() => void runDemoAction('staff-drill')}>Start staff drill</button> : null
+        onClick={() => void runDemoAction('staff-drill')}>Open simulated T2 check</button> : null
   const feedControl = (context: 'Twin' | 'Live Feed') => <>
     {!isStaffDrill && <button type="button" onClick={toggleFeed}
       disabled={demoBusy || (replayFinished ? !replayCanRestart || !!connectionError : !sourceClip)}
@@ -333,8 +336,6 @@ function App() {
       : !sourceClip ? 'Matching clip unavailable' : clock?.status !== 'playing' ? `Replay feed · ${clock?.status ?? 'unavailable'}`
       : clock.mediaTime == null ? 'Waiting for the first reported frame' : `Replay time ${mediaTime.toFixed(1)} s`
     : `Sample video · ${sampleTime.toFixed(1)} s · separate from Twin state`)
-  const staff = snapshot.staff ?? []
-  const tasks = snapshot.tasks ?? []
   const tableNames = new Map(tables.map(table => [table.id, table.name]))
   const owner = snapshot.raw?.owner_summary
   const agent = snapshot.raw?.agent
@@ -458,8 +459,11 @@ function App() {
         <header className="heading"><div><h1>Shift floor</h1><p className="session-source">{sourceLabel}</p>
           {fixtureLabel && <p className="session-source">{fixtureLabel}</p>}{connectionError && <p role="status">{connectionError}</p>}</div>
           <div className="actions">
-            {demoDrillControl}
-            <button aria-pressed={staffVisible} onClick={() => setStaffVisible(visible => !visible)}>Staff tasks</button>
+            {isStaffDrill && demoDrillControl}
+            {offerStaffDrill && !staffVisible
+              ? <button type="button" className="staff-drill-button" disabled={demoBusy || !!connectionError}
+                onClick={() => void runDemoAction('staff-drill')}>Staff tasks · simulation</button>
+              : <button type="button" aria-pressed={staffVisible} onClick={() => setStaffVisible(visible => !visible)}>Staff tasks</button>}
             <button onClick={() => dispatch({ type: 'follow' })} disabled={!!connectionError} aria-pressed={view.mode === 'follow'}>Follow priority</button>
             <button className="primary" disabled={!!snapshot.waitingPartySize || !!(apiBase && !snapshot.raw) || isOperatorLocked('check-in') || !!connectionError} onClick={() => {
               if (apiBase) runCommand('check-in', 'Party check-in', (session, commandId) => checkInParty(session, commandId, 4))
@@ -646,9 +650,13 @@ function App() {
               <p key={record.decision_id}>Agent decision · {record.choice}: {record.reason}</p>)}
           </section>
           <section className="queue" aria-label="Staff work" hidden={!staffVisible}>
-            <StaffPanel sessionId={snapshot.sessionId} revision={snapshot.revision} refreshVersion={refreshVersion}
+            {offerStaffDrill ? <div className="staff-drill-prompt">
+              <h2>Staff tasks</h2>
+              <p>Switch from recorded CCTV to practice a simulated readiness check at T2.</p>
+              {demoDrillControl}
+            </div> : <StaffPanel sessionId={snapshot.sessionId} revision={snapshot.revision} refreshVersion={refreshVersion}
               staff={staff} tasks={tasks} sendCommand={apiBase && snapshot.raw && !connectionError ? sendStaffCommand : undefined}
-              onActionable={setDelivery} />
+              onActionable={setDelivery} />}
             {tasks.filter(task => task.type === 'clear_table').map(task =>
               <p key={task.id}>{task.tableLabel} · {task.verification ?
                 `${task.verification.origin === 'test_harness' ? 'Simulated verification' : 'Evidence verification'}: ${task.verification.verdict}`

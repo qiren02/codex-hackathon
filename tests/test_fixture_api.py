@@ -690,14 +690,16 @@ def test_demo_restart_preserves_history_and_rejects_stale_sessions(tmp_path, mon
             ).fetchone() == (1,)
 
 
-def test_demo_drill_commits_simulated_t2_assignment_and_can_return_to_cctv(tmp_path, monkeypatch, wall_clock):
+@pytest.mark.parametrize("playback", ["playing", "ended"])
+def test_demo_drill_commits_simulated_t2_assignment_and_can_return_to_cctv(tmp_path, monkeypatch, wall_clock, playback):
     mock_demo_worker(monkeypatch)
     db = tmp_path / "replay.sqlite3"
     with TestClient(create_app(db, clock=wall_clock, evidence_root=tmp_path / "evidence",
                                demo_replay_url="http://127.0.0.1:8000")) as client:
         old = start(client, mode="replay", replay_id="xynese_202812")
-        post(client, old, "cmd_drill", "/demo/replay/staff-drill", expected=422)
-        end_demo_clip(client, old)
+        post(client, old, "cmd_clip_status", "/observations", actor="perception", provenance="observed",
+             kind="heartbeat", segment_id="seg_1", video_time_s=20, frame_index=60,
+             playback=playback, playback_speed=2)
         result = post(client, old, "cmd_drill", "/demo/replay/staff-drill", expected=201)
         fixture = result["session_id"]
         assert post(client, old, "cmd_drill", "/demo/replay/staff-drill", expected=201) == result
