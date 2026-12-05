@@ -100,10 +100,11 @@ export function createFixture({clock = Date.now} = {}) {
       emit('assign_rejected', {candidate_id: candidate.candidate_id, staff_id: staffId, reasons: [reason]}, 'system');
       return rejected(reason);
     }
+    const ranked = decision.kind === 'ranking' ? state.ranking.items.find(item => item.candidate_id === candidate.candidate_id) : null;
     const task = {
       task_id: `tsk_${state.tasks.length + 1}`, candidate_id: candidate.candidate_id,
       incident_id: candidate.incident_id, decision_id: decision.decision_id, task_type: candidate.task_type,
-      table_id: candidate.table_id, assignee_staff_id: staffId, status: 'assigned', reason: candidate.reason,
+      table_id: candidate.table_id, assignee_staff_id: staffId, status: 'assigned', reason: ranked?.reason ?? candidate.reason,
       evidence_ids: [table.evidence_id, ...candidate.evidence_ids.filter(id => id !== table.evidence_id)],
       expected_outcome: candidate.expected_outcome, verification: verdict ?? null,
       physical_outcome: {status: 'pending', evidence_id: null, evaluated_at: null, provenance: null},
@@ -275,10 +276,17 @@ export function createFixture({clock = Date.now} = {}) {
       state.decisions.push(decision);
       const pending = state.candidates.filter(candidate => candidate.status === 'pending').map(item => item.candidate_id);
       const order = body.candidate_ids;
-      const publish = body.kind === 'ranking' && body.status === 'ok' && Array.isArray(order)
+      const validOrder = Array.isArray(order)
         && order.length === pending.length && new Set(order).size === pending.length && order.every(id => pending.includes(id))
-        && body.items?.length === order.length && body.items.every((item, i) => item.candidate_id === order[i] && item.rank === i + 1)
-        && dependenciesMatch(body.depends_on);
+        && body.items?.length === order.length && body.items.every((item, i) => item.candidate_id === order[i] && item.rank === i + 1);
+      if (body.kind === 'ranking' && body.status === 'ok') {
+        const completeStamps = Object.keys(state.stamps).every(key => Number.isInteger(body.depends_on?.[key]))
+          && state.tables.every(table => Number.isInteger(body.depends_on?.table_rev?.[table.table_id]));
+        if (!validOrder || !completeStamps) decision.status = 'invalid';
+        else if (!dependenciesMatch(body.depends_on)) decision.status = 'late';
+        if (decision.status !== body.status) decision.submitted_status = body.status;
+      }
+      const publish = body.kind === 'ranking' && decision.status === 'ok';
       if (publish) state.ranking = {decision_id: body.decision_id, status: 'current', candidate_ids: order,
         items: body.items, decided_at: body.decided_at, depends_on: body.depends_on};
       emit('decision_recorded', decision, 'agent');
