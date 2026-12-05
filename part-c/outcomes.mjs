@@ -47,7 +47,8 @@ async function qualifyingEvidence(client, state, task, cache, reportedAt) {
     if (error.status === 404) return null;
     throw error;
   }
-  if (proof.table_id !== task.table_id || proof.segment_id !== state.segment_id || proof.held || proof.blocked) return null;
+  if (proof.table_id !== task.table_id || proof.segment_id !== state.segment_id || proof.held || proof.blocked ||
+      (state.mode === 'replay' && proof.source_kind !== 'camera_real')) return null;
 
   const ids = task.evidence_ids ?? [];
   if (!ids.length) return null;
