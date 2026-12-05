@@ -1,6 +1,7 @@
 import { useFrame } from '@react-three/fiber'
 import { useRef, type ReactNode } from 'react'
 import type { Group } from 'three'
+import { seatLayout } from './seat-layout'
 
 const selectedColor = '#eac580'
 const chairColor = '#799e91'
@@ -71,9 +72,6 @@ export function TableFurniture({ seats, width, depth, selected, occupantCount, o
   occupied?: boolean
   replayStyle?: boolean
 }) {
-  const seatsPerSide = Math.ceil(seats / 2)
-  const spacing = Math.min(0.76, width / seatsPerSide)
-  const chairWidth = Math.min(0.46, spacing * 0.8)
   const hasKnownOccupantCount = occupantCount !== undefined && Number.isInteger(occupantCount)
   const seated = hasKnownOccupantCount
     ? Math.min(seats, Math.max(0, occupantCount))
@@ -89,16 +87,10 @@ export function TableFurniture({ seats, width, depth, selected, occupantCount, o
       <boxGeometry args={[pedestalSize, 0.66, pedestalSize]} />
       <meshStandardMaterial color="#693b26" />
     </mesh>
-    {Array.from({ length: seats }, (_, index) => {
-      const positiveSide = index % 2 === 0
-      const rowLength = positiveSide ? seatsPerSide : Math.floor(seats / 2)
-      const x = (Math.floor(index / 2) - (rowLength - 1) / 2) * spacing
-      const z = (positiveSide ? 1 : -1) * (depth / 2 + 0.28)
-
-      return <group key={index} name="chair" position={[x, 0, z]} rotation={[0, positiveSide ? 0 : Math.PI, 0]}>
-        <Chair width={chairWidth} occupied={index < seated} replayStyle={replayStyle} />
-      </group>
-    })}
+    {seatLayout(seats, width, depth, replayStyle).map((chair, index) =>
+      <group key={index} name="chair" position={[chair.x, 0, chair.z]} rotation={[0, chair.rotation, 0]}>
+        <Chair width={chair.width} occupied={!replayStyle && index < seated} replayStyle={replayStyle} />
+      </group>)}
     <ScalePresence
       visible={!hasKnownOccupantCount && occupied === true}
       name="occupancy-status-marker"

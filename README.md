@@ -31,7 +31,7 @@ uv sync
 uv run uvicorn floormind.api:app --host 127.0.0.1 --port 8000
 ```
 
-In another terminal, run F0. It starts a fresh Oshxona fixture session and sends scripted inputs through the public HTTP routes. The frame and crop images are generated diagrams labeled simulation.
+In another terminal, run F0. It starts a fresh Xynese fixture session and sends scripted inputs through the public HTTP routes. The frame and crop images are generated diagrams labeled simulation.
 
 ```sh
 uv run python -m floormind.fixtures f0
@@ -40,21 +40,30 @@ curl http://127.0.0.1:8000/state
 
 The player prints the session ID for `GET /events?session_id=…&after=0`. Part B reads `GET /venue` and polls `GET /state`. Run `uv run pytest` to check the HTTP API. The default database and incoming evidence directory are under `.floormind/`. Set `FLOORMIND_DB` or `FLOORMIND_EVIDENCE_ROOT` to use another local path. The API and the fixture player must share the same evidence directory.
 
-Use the [Part A acceptance evaluation](docs/part-a-evaluation.md) to run the contract checks and score both Oshxona replays.
+Use the [Part A acceptance evaluation](docs/part-a-evaluation.md) to run the contract checks and score both Xynese replays.
 
-## Run an Oshxona replay
+## Run an Xynese replay
 
 Keep the API running and install the worker’s vision dependencies in the same Python environment. If the clip files are Git LFS pointers, run `git lfs pull` or point `--clip-root` at a local checkout with the video files. Use the same `FLOORMIND_EVIDENCE_ROOT` in both terminals if you set it.
 
 ```sh
 uv pip install -r requirements-vision.txt
-uv run --no-sync python -m floormind.replay oshxona_202812
-uv run --no-sync python -m floormind.replay oshxona_202702
+uv run --no-sync python -m floormind.replay xynese_202812
+uv run --no-sync python -m floormind.replay xynese_202702
 ```
 
 Run either command independently. Each start replaces the active session. The worker uses CPU by default. Pass `--device mps` to use Apple Metal, or `--weights /path/to/yolo26s.pt` to use local weights. Run `python -m floormind.replay --help` for playback and detector settings. Replay starts with dispatch held.
 
-Poll `GET /state` during the run and open the foreground table’s `evidence_crop_url`. `GET /events` shows the occupied confirmation after the seating hold and the feed ending. R1 applies the approximate 1.40× source-time correction and stops before file time 24.25 s. R1b runs to EOF at approximately 1× source time. Both retain the same venue, camera and table IDs. The foreground section supports occupied evidence with an unknown count. Camera readiness is off and the other sections retain `not_monitored`. The Oshxona layout uses a 50% seating-area obstruction threshold because bounding boxes near the foreground cover more than 40% while seated guests remain visible. The camera has no calibrated full roster for a complete-departure reading. Controlled readings exercise the early cue and invalidation paths as simulation.
+To enable **Reset replay**, run the demo-only API with a dedicated SQLite database. Keep it on localhost. Use the normal replay command above to choose the first clip. Then use **Reset replay** in Twin or Live Feed to clear the database, start a new session and rerun that clip. The worker inherits the current playback speed. Set `FLOORMIND_DEMO_WEIGHTS` if you use a local weights file, or `FLOORMIND_DEMO_API` if you change the API port.
+
+```sh
+FLOORMIND_DEMO_DB=.floormind/replay-demo.sqlite3 \
+  uv run --no-sync uvicorn --factory floormind.api:create_demo_app --host 127.0.0.1 --port 8000
+```
+
+Cyan dots are approximate movement tracks exported from the clips. Regenerate them with `uv run --no-sync python -m evals.export_replay_tracks --weights yolo26s.pt`. The dots do not establish a table count or change decisions. The player covers the camera’s original label with XYNESE. The original files remain the sources for evidence. Start a fresh session with the XYNESE replay IDs when updating a rehearsal database.
+
+Poll `GET /state` during the run and open the foreground table’s `evidence_crop_url`. `GET /events` shows the occupied confirmation after the seating hold and the feed ending. R1 applies the approximate 1.40× source-time correction and stops before file time 24.25 s. R1b runs to EOF at approximately 1× source time. Both retain the same venue, camera and table IDs. The foreground section supports occupied evidence with an unknown count. Camera readiness is off and the other sections retain `not_monitored`. The Xynese layout uses a 50% seating-area obstruction threshold because bounding boxes near the foreground cover more than 40% while seated guests remain visible. The camera has no calibrated full roster for a complete-departure reading. Controlled readings exercise the early cue and invalidation paths as simulation.
 
 ### Test Part C over HTTP
 

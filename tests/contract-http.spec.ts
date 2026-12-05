@@ -7,7 +7,7 @@ test.skip(!process.env.FLOORMIND_TEST_CONTRACT, 'Run with npm run test:contract'
 test('connected UI waits for ranked and committed snapshots and drops a retired session', async ({ page }) => {
   const venue = contractExample('## 4. Venue layout files') as VenueLayout
   const raw = contractExample('**F1 — fixture contextual operations:**') as Snapshot
-  const replay = contractExample('**R1 — real Oshxona replay') as Snapshot
+  const replay = contractExample('**R1 — real Xynese replay') as Snapshot
   const before: Snapshot = {
     ...raw, revision: 1, tasks: [], waiting_parties: [],
     dispatch_hold: { hold: true, reason: 'Start of shift hold' },

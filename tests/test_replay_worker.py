@@ -35,7 +35,7 @@ def observed_worker(tmp_path, venue):
 
 
 def test_verified_empty_view_initializes_and_recovers_without_a_departure_cue(tmp_path):
-    venue = json.loads((ROOT / "venues/venue_oshxona.json").read_text())
+    venue = json.loads((ROOT / "venues/venue_xynese.json").read_text())
     with observed_worker(tmp_path, venue) as (worker, observations):
         for second in range(23):
             frame = Frame(second, second, Image.new("RGB", (1272, 720)))
@@ -59,7 +59,7 @@ def test_walking_track_does_not_accumulate_seated_time(tmp_path, monkeypatch):
 
     from floormind.replay_vision import YoloPeople
 
-    venue = json.loads((ROOT / "venues/venue_oshxona.json").read_text())
+    venue = json.loads((ROOT / "venues/venue_xynese.json").read_text())
     venue["camera"].update(frame_width=120, frame_height=120, ignore_polygons=[])
     table = next(table for table in venue["tables"] if table["table_id"] == TABLE)
     table["region"]["seating_polygon"] = [[0, 0], [100, 0], [100, 100], [0, 100]]
@@ -93,7 +93,7 @@ def test_calibrated_tabletop_requires_visible_positive_evidence_through_the_hold
 
     from floormind.replay_vision import YoloPeople
 
-    venue = json.loads((ROOT / "venues/venue_oshxona.json").read_text())
+    venue = json.loads((ROOT / "venues/venue_xynese.json").read_text())
     venue["camera"].update(
         frame_width=120, frame_height=120, readiness_mode="detect",
         ignore_polygons=[[[100, 20], [109, 20], [109, 40], [100, 40]]],
@@ -151,7 +151,7 @@ def test_calibrated_tabletop_requires_visible_positive_evidence_through_the_hold
 
 
 def test_complete_departure_is_cued_before_vacancy_and_returns_invalidate_it(tmp_path):
-    venue = json.loads((ROOT / "venues/venue_oshxona.json").read_text())
+    venue = json.loads((ROOT / "venues/venue_xynese.json").read_text())
     commands = []
 
     def receive(request):
@@ -204,13 +204,13 @@ def test_complete_departure_is_cued_before_vacancy_and_returns_invalidate_it(tmp
     for observation in observations:
         record = evidence[observation["evidence_id"]]
         assert record["video_time_s"] == observation["video_time_s"]
-        assert record["camera_id"] == "cam_oshxona_1" and record["table_id"] == TABLE
+        assert record["camera_id"] == "cam_xynese_1" and record["table_id"] == TABLE
         assert record["source_kind"] == "fixture_script" and record["provenance"] == "simulation"
         assert all((tmp_path / path).is_file() for path in record["files"].values())
 
 
 def test_tabletop_obstruction_invalidates_a_departure_cue_without_resetting_vacancy(tmp_path):
-    venue = json.loads((ROOT / "venues/venue_oshxona.json").read_text())
+    venue = json.loads((ROOT / "venues/venue_xynese.json").read_text())
     venue["camera"]["readiness_mode"] = "detect"
     start = datetime(2026, 12, 5, 4, tzinfo=timezone.utc)
     visibility = {6: False, 7: False, 9: False, 10: None, 12: False, 16: False}
@@ -256,7 +256,7 @@ def test_replay_paces_corrected_source_time_and_restarts_with_fresh_state(tmp_pa
 
     evidence_root = tmp_path / "evidence"
     client = TestClient(create_app(tmp_path / "state.sqlite3", clock=clock, evidence_root=evidence_root))
-    venue = client.get("/venues/venue_oshxona").json()
+    venue = client.get("/venues/venue_xynese").json()
     r1, r1b = venue["camera"]["replays"]
     settings = WorkerSettings()
     sampled = []
@@ -292,8 +292,8 @@ def test_replay_paces_corrected_source_time_and_restarts_with_fresh_state(tmp_pa
     assert second.duration_s == 6.0 and second.last_frame_index == 23
     assert (20, 5.0, 38.95) in sampled
     second_state = client.get("/state").json()
-    assert second_state["replay_id"] == "oshxona_202702"
-    assert second_state["venue_id"] == first_state["venue_id"] == "venue_oshxona"
+    assert second_state["replay_id"] == "xynese_202702"
+    assert second_state["venue_id"] == first_state["venue_id"] == "venue_xynese"
     assert second.session_id != first.session_id
     assert second_state["tables"][1]["last_reliable_video_s"] == 5.0
     assert client.get(f"/evidence/{old_evidence_id}/crop.jpg").status_code == 404
@@ -324,7 +324,7 @@ def test_replay_recovers_from_a_detector_stall_using_fresh_seating_evidence(tmp_
 
     evidence_root = tmp_path / "evidence"
     client = TestClient(create_app(tmp_path / "state.sqlite3", clock=clock, evidence_root=evidence_root))
-    venue = client.get("/venues/venue_oshxona").json()
+    venue = client.get("/venues/venue_xynese").json()
     replay = venue["camera"]["replays"][1]
     frames = (Frame(index, index / 2, Image.new("RGB", (320, 180), (index, 17, 19))) for index in range(35))
 

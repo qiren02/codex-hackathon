@@ -28,7 +28,7 @@ class Service:
         self.session_id = None
 
     def start(self, **fields):
-        defaults = {"venue_id": "venue_oshxona", "mode": "fixture", "label": "F1 test",
+        defaults = {"venue_id": "venue_xynese", "mode": "fixture", "label": "F1 test",
                     "initial_dispatch_hold": True}
         self.session_id = self.write("/sessions", expected=201, **{**defaults, **fields})["session_id"]
 
@@ -53,7 +53,7 @@ class Service:
         evidence_id = f"evd_{uuid4().hex[:16]}"
         fields = {
             "evidence_id": evidence_id, "table_id": table_id, "video_time_s": video_time,
-            "camera_id": "cam_oshxona_1", "segment_id": "seg_1",
+            "camera_id": "cam_xynese_1", "segment_id": "seg_1",
             "frame_index": int(video_time * 30), "source_kind": source_kind,
         }
         files = render_evidence(self.evidence_root, "test", self.session_id, venue, fields)
@@ -492,7 +492,7 @@ def test_obsolete_pending_clearing_cancels_and_fixture_verification_is_refused_i
     assert service.assign(candidate, "dec_assign", previous, expected=422)["reasons"] == ["not_pending"]
     assert not service.state()["tasks"]
 
-    service.start(mode="replay", replay_id="oshxona_202812")
+    service.start(mode="replay", replay_id="xynese_202812")
     rejected = service.verify(candidate, "tbl_01", evidence, 2, expected=422)
     assert rejected["reasons"] == ["simulation_not_allowed"]
     assert not service.state()["tasks"]
@@ -531,7 +531,7 @@ def test_part_c_proposal_and_matching_order_publish_canonical_records(service):
 def test_readiness_only_replay_policy_keeps_clearing_unverified(tmp_path):
     venues = tmp_path / "venues"
     venues.mkdir()
-    default_layout = Path(__file__).resolve().parents[1] / "venues" / "venue_oshxona.json"
+    default_layout = Path(__file__).resolve().parents[1] / "venues" / "venue_xynese.json"
     layout = json.loads(default_layout.read_text())
     layout["camera"]["readiness_mode"] = "detect"
     (venues / default_layout.name).write_text(json.dumps(layout))
@@ -539,7 +539,7 @@ def test_readiness_only_replay_policy_keeps_clearing_unverified(tmp_path):
     with TestClient(create_app(tmp_path / "state.sqlite3", venues_dir=venues, evidence_root=evidence_root,
                                operation_policy=ReplayReadinessPolicy)) as client:
         service = Service(client, evidence_root)
-        service.start(mode="replay", replay_id="oshxona_202812", initial_dispatch_hold=False)
+        service.start(mode="replay", replay_id="xynese_202812", initial_dispatch_hold=False)
         service.write("/staff/checkins", staff_id="stf_aisha", name="Aisha", role="server", status="in")
         evidence = service.evidence("tbl_02", 1, source_kind="camera_real")
         service.write("/observations", actor="perception", provenance="observed", kind="table_observation",

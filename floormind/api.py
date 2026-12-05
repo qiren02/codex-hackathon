@@ -1,8 +1,16 @@
 """FloorMind's v0.8 HTTP API."""
 
 import json
+import logging
 import os
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+from importlib.util import find_spec
 from pathlib import Path
+from select import select
+from threading import Thread
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -19,6 +27,8 @@ from .timed_readiness import register_timed_readiness
 from .world import dispatch_hold, party_input, staff_available, staff_checkin
 
 ROOT = Path(__file__).resolve().parent.parent
+# Match only databases containing the retired venue ID.
+PREVIOUS_VENUE_DIGEST = "2fea2ceb9fdafe1ce93262ebc248317ef1c76328e702a03ad23ef48afa1b9ea8"
 
 
 def error_response(tx, status, error, **fields):
@@ -40,8 +50,14 @@ def command_body(body: dict):
 
 
 def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=None,
-               operation_policy=None, configure=None):
-    app = FastAPI(title="FloorMind", version="0.8.0")
+               operation_policy=None, configure=None, demo_replay_url=None):
+    @asynccontextmanager
+    async def lifespan(app):
+        if "venue_xynese" in app.state.venues:
+            app.state.store.migrate_venue_codename(PREVIOUS_VENUE_DIGEST, "venue_xynese")
+        yield
+
+    app = FastAPI(title="FloorMind", version="0.8.0", lifespan=lifespan)
     path = db_path or os.environ.get("FLOORMIND_DB", ROOT / ".floormind" / "state.sqlite3")
     app.state.store = Store(path, clock)
     app.state.observation_handlers = {}
@@ -210,9 +226,80 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
     register_operations(app, add_command, operation_policy)
     register_timed_readiness(app, operation_policy)
 
+    @app.get("/demo/replay")
+    def demo_replay_status():
+        return {"reset_enabled": bool(demo_replay_url)}
+
+    if demo_replay_url:
+        register_demo_replay(app, demo_replay_url)
+
     if configure:
         configure(app)
     return app
+
+
+def launch_demo_replay(base_url, state, replay, evidence_root):
+    if find_spec("ultralytics") is None or find_spec("cv2") is None:
+        raise OSError("Replay vision dependencies are unavailable.")
+    with (ROOT / replay["clip"]).open("rb") as clip:
+        if clip.read(42).startswith(b"version https://git-lfs.github.com/spec/v1"):
+            raise OSError("Replay clip is a Git LFS pointer.")
+    ready_read, ready_write = os.pipe()
+    try:
+        try:
+            worker = subprocess.Popen(
+                [sys.executable, "-m", "floormind.replay", replay["replay_id"],
+                 "--venue", state["venue_id"], "--session-id", state["session_id"],
+                 "--ready-fd", str(ready_write),
+                 "--base-url", base_url, "--evidence-root", str(evidence_root),
+                 "--weights", os.environ.get("FLOORMIND_DEMO_WEIGHTS", "yolo26s.pt"),
+                 "--playback-speed", str(state["feed"]["playback_speed"])],
+                cwd=ROOT, pass_fds=(ready_write,),
+            )
+        finally:
+            os.close(ready_write)
+        if not select([ready_read], [], [], 8)[0] or os.read(ready_read, 1) != b"1":
+            worker.kill()
+            worker.wait()
+            raise OSError("Replay worker could not open the clip and load its model.")
+    finally:
+        os.close(ready_read)
+    Thread(target=worker.wait, daemon=True).start()
+
+
+def register_demo_replay(app, base_url):
+    @app.post("/demo/replay/reset", status_code=201)
+    def reset_demo_replay(request: Request, body: dict = Depends(command_body)):
+        command_id = body.get("command_id")
+        try:
+            with app.state.store.transaction(received_at=request.state.received_at) as tx:
+                if not valid_command_id(command_id):
+                    return error_response(tx, 422, "rejected", reasons=["invalid_command_id"])
+                cached = tx.response("demo_replay_reset", command_id)
+                if cached is not None and cached[1]["session_id"] == tx.session_id:
+                    return JSONResponse(cached[1], status_code=cached[0])
+                if tx.state is None or body.get("session_id") != tx.session_id:
+                    return wrong_session(tx)
+                if tx.state["mode"] != "replay":
+                    return error_response(tx, 422, "rejected", reasons=["replay_session_required"])
+                layout = app.state.venues[tx.state["venue_id"]]
+                replay = next((item for item in layout["camera"]["replays"]
+                               if item["replay_id"] == tx.state["replay_id"]), None)
+                if replay is None:
+                    return error_response(tx, 422, "rejected", reasons=["unknown_replay"])
+                speed = tx.state["feed"]["playback_speed"]
+                tx.clear_demo_history()
+                new_session(tx, layout, {
+                    "mode": "replay", "label": replay["replay_id"], "initial_dispatch_hold": True,
+                }, replay)
+                tx.state["feed"]["playback_speed"] = speed
+                launch_demo_replay(base_url, tx.state, replay, app.state.evidence_root)
+                result = {"session_id": tx.session_id, "revision": tx.revision}
+                tx.record_response("demo_replay_reset", command_id, 201, result)
+                return result
+        except OSError:
+            logging.getLogger(__name__).exception("Unable to start demo replay")
+            return JSONResponse({"error": "replay_worker_unavailable"}, status_code=503)
 
 
 def maintain_world(app, tx):
@@ -290,6 +377,14 @@ def create_replay_app():
     from .replay_policy import ReplayReadinessPolicy
 
     return create_app(operation_policy=ReplayReadinessPolicy)
+
+
+def create_demo_app():
+    """Enable destructive replay reset for a dedicated, loopback-only demo database."""
+    base_url = os.environ.get("FLOORMIND_DEMO_API", "http://127.0.0.1:8000")
+    if urlparse(base_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError("FLOORMIND_DEMO_API must use a loopback address.")
+    return create_app(db_path=os.environ["FLOORMIND_DEMO_DB"], demo_replay_url=base_url)
 
 
 app = create_app()

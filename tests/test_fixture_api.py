@@ -32,7 +32,7 @@ def client(tmp_path, wall_clock):
 def start(client, command_id="cmd_start", **overrides):
     request = {
         "command_id": command_id,
-        "venue_id": "venue_oshxona",
+        "venue_id": "venue_xynese",
         "mode": "fixture",
         "label": "F0",
         "initial_dispatch_hold": True,
@@ -47,7 +47,7 @@ def test_fixture_session_exposes_the_shared_layout_snapshot_and_first_event(clie
     session = start(client)
     venue = client.get("/venue").json()
     state = client.get("/state").json()
-    assert venue["camera"]["camera_id"] == "cam_oshxona_1"
+    assert venue["camera"]["camera_id"] == "cam_xynese_1"
     assert [(table["table_id"], table["capacity"]) for table in venue["tables"]] == [
         ("tbl_01", 2), ("tbl_02", 4), ("tbl_03", 4), ("tbl_04", 2)
     ]
@@ -131,7 +131,7 @@ def test_f0_sends_simulated_facts_through_the_write_routes(client, tmp_path):
     metadata = client.get(f"/evidence/{last['evidence_id']}").json()
     assert (metadata["session_id"], metadata["table_id"], metadata["camera_id"],
             metadata["video_time_s"], metadata["source_kind"]) == (
-        result.session_id, "tbl_02", "cam_oshxona_1", 24, "fixture_script"
+        result.session_id, "tbl_02", "cam_xynese_1", 24, "fixture_script"
     )
     for image_url in (last["evidence_crop_url"], f"/evidence/{last['evidence_id']}/frame.jpg"):
         response = client.get(image_url)
@@ -235,7 +235,7 @@ def test_jpeg_registration_corrects_a_repeated_table_reading_and_feed_advance(
     def register(index, video_time, filename):
         evidence_id = f"evd_{index:016x}"
         post(client, session, f"cmd_jpeg_{index}", "/evidence", evidence_id=evidence_id,
-             table_id="tbl_02", camera_id="cam_oshxona_1", segment_id="seg_1",
+             table_id="tbl_02", camera_id="cam_xynese_1", segment_id="seg_1",
              frame_index=index, video_time_s=video_time, source_kind="fixture_script",
              files={"frame": filename, "crop": filename}, actor="fixture", provenance="simulation")
         return evidence_id
@@ -343,7 +343,7 @@ def test_frame_index_cannot_be_reused_with_a_different_source_time(client, tmp_p
         fixture_table(client, session, "cmd_conflicting_fact", "tbl_02", 2, frame_index=10, expected=422),
     ]
     fields = {
-        "evidence_id": "evd_0000000000000001", "table_id": "tbl_02", "camera_id": "cam_oshxona_1",
+        "evidence_id": "evd_0000000000000001", "table_id": "tbl_02", "camera_id": "cam_xynese_1",
         "segment_id": "seg_1", "video_time_s": 2, "frame_index": 10, "source_kind": "fixture_script",
     }
     venue = client.get("/venue").json()
@@ -417,7 +417,7 @@ def test_shared_frame_crops_are_distinct_and_late_or_held_frames_cannot_refresh(
     def evidence(n, table, index, source_time, files=None):
         identifier = f"evd_{n:016x}"
         fields = {
-            "evidence_id": identifier, "table_id": table, "camera_id": "cam_oshxona_1",
+            "evidence_id": identifier, "table_id": table, "camera_id": "cam_xynese_1",
             "segment_id": "seg_1", "video_time_s": source_time, "frame_index": index,
             "source_kind": "fixture_script",
         }
@@ -459,9 +459,9 @@ def test_retries_return_the_original_response_and_replay_switch_resets_runtime(c
     assert post(client, old_session, "cmd_party", "/host/parties", **input_party) == original
     assert len(client.get("/state").json()["waiting_parties"]) == 1
 
-    replay = start(client, "cmd_first_replay", mode="replay", replay_id="oshxona_202812")
+    replay = start(client, "cmd_first_replay", mode="replay", replay_id="xynese_202812")
     replay_snapshot = client.get("/state").json()
-    assert replay_snapshot["replay_id"] == "oshxona_202812"
+    assert replay_snapshot["replay_id"] == "xynese_202812"
     assert replay_snapshot["waiting_parties"] == []
     assert replay_snapshot["stamps"]["demand_rev"] == 0
     assert replay_snapshot["video_time_s"] == 0
@@ -471,10 +471,10 @@ def test_retries_return_the_original_response_and_replay_switch_resets_runtime(c
     })
     assert rejected.status_code == 422
     assert rejected.json()["reasons"] == ["simulation_not_allowed"]
-    second = start(client, "cmd_second_replay", mode="replay", replay_id="oshxona_202702")
+    second = start(client, "cmd_second_replay", mode="replay", replay_id="xynese_202702")
     assert second not in (replay, old_session)
-    assert client.get("/state").json()["replay_id"] == "oshxona_202702"
-    assert start(client, "cmd_first_replay", mode="replay", replay_id="oshxona_202812") == replay
+    assert client.get("/state").json()["replay_id"] == "xynese_202702"
+    assert start(client, "cmd_first_replay", mode="replay", replay_id="xynese_202812") == replay
     assert client.get("/state").json()["session_id"] == second
     for stale in (replay, old_session):
         stale_cursor = client.get("/events", params={"session_id": stale, "after": 1})
@@ -520,3 +520,79 @@ def test_invalid_nested_json_is_rejected_before_storing_state_or_audit(client, p
 
     valid = client.post(path, json=body)
     assert valid.status_code == 200
+
+
+def test_demo_replay_reset_replaces_sqlite_history_and_restarts_same_clip(tmp_path, monkeypatch):
+    import sqlite3
+
+    from floormind import api
+
+    launches = []
+    monkeypatch.setattr(api, "launch_demo_replay", lambda *args: launches.append(args), raising=False)
+    db = tmp_path / "replay.sqlite3"
+    app = create_app(db, evidence_root=tmp_path / "evidence", demo_replay_url="http://127.0.0.1:8000")
+    with TestClient(app) as client:
+        old = start(client, mode="replay", replay_id="xynese_202812")
+        post(client, old, "cmd_party", "/host/parties", size=4, status="waiting", source="host")
+        request = {"command_id": "cmd_reset", "session_id": old}
+        response = client.post("/demo/replay/reset", json=request)
+        assert response.status_code == 201, response.json()
+        session = response.json()["session_id"]
+        assert session != old
+        state = client.get("/state").json()
+        assert state["session_id"] == session
+        assert state["replay_id"] == "xynese_202812"
+        assert state["video_time_s"] == 0
+        assert state["waiting_parties"] == []
+        assert client.post("/demo/replay/reset", json=request).json() == response.json()
+        assert len(launches) == 1
+        post(client, old, "cmd_delayed", "/host/parties", expected=409, size=4, status="waiting", source="host")
+
+        with sqlite3.connect(db) as connection:
+            assert connection.execute("SELECT session_id FROM sessions").fetchall() == [(session,)]
+            for table in ("commands", "events", "aliases", "frames", "frame_identities", "evidence"):
+                assert connection.execute(f"SELECT count(*) FROM {table} WHERE session_id = ?", (old,)).fetchone() == (0,)
+            assert connection.execute("SELECT count(*) FROM commands WHERE command_id = 'cmd_start'").fetchone() == (0,)
+
+
+def test_demo_replay_reset_is_disabled_on_standard_api(client):
+    session = start(client, mode="replay", replay_id="xynese_202812")
+    assert client.post("/demo/replay/reset", json={"session_id": session, "command_id": "cmd_reset"}).status_code == 404
+
+
+def test_demo_replay_reset_keeps_state_when_worker_launch_fails(tmp_path, monkeypatch):
+    from floormind import api
+
+    def fail(*args):
+        raise OSError("worker launch failed")
+
+    monkeypatch.setattr(api, "launch_demo_replay", fail, raising=False)
+    with TestClient(create_app(tmp_path / "state.sqlite3", demo_replay_url="http://127.0.0.1:8000")) as client:
+        session = start(client, mode="replay", replay_id="xynese_202812")
+        response = client.post("/demo/replay/reset", json={"session_id": session, "command_id": "cmd_reset"})
+        assert response.status_code == 503
+        assert client.get("/state").json()["session_id"] == session
+
+
+def test_existing_replay_database_loads_with_the_renamed_layout(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from pathlib import Path
+
+    from floormind import api
+
+    db = tmp_path / "state.sqlite3"
+    layouts = tmp_path / "layouts"
+    layouts.mkdir()
+    current = Path(__file__).resolve().parents[1] / "venues" / "venue_xynese.json"
+    (layouts / "venue_legacy.json").write_text(current.read_text().replace("xynese", "legacy"))
+    with TestClient(create_app(db, venues_dir=layouts)) as client:
+        session = start(client, venue_id="venue_legacy", mode="replay", replay_id="legacy_202812",
+                        label="legacy_202812")
+    monkeypatch.setattr(api, "PREVIOUS_VENUE_DIGEST", sha256(b"venue_legacy").hexdigest())
+    with TestClient(create_app(db)) as client:
+        state = client.get("/state").json()
+        assert state["session_id"] == session
+        assert state["venue_id"] == "venue_xynese"
+        assert state["replay_id"] == "xynese_202812"
+        assert client.get("/venue").json()["camera"]["camera_id"] == "cam_xynese_1"
+        assert client.get("/events", params={"session_id": session}).json()["events"][0]["payload"]["label"] == "xynese_202812"

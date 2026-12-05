@@ -1,6 +1,6 @@
 {
   "session": {
-    "venue_id": "venue_oshxona",
+    "venue_id": "venue_xynese",
     "mode": "fixture",
     "label": "F0 perception regression",
     "initial_dispatch_hold": true
@@ -11,7 +11,7 @@
       "body": {
         "evidence_id": "evd_0000000000000001",
         "table_id": "tbl_02",
-        "camera_id": "cam_oshxona_1",
+        "camera_id": "cam_xynese_1",
         "segment_id": "seg_1",
         "video_time_s": 0,
         "frame_index": 0,
@@ -66,7 +66,7 @@
       "body": {
         "evidence_id": "evd_0000000000000002",
         "table_id": "tbl_02",
-        "camera_id": "cam_oshxona_1",
+        "camera_id": "cam_xynese_1",
         "segment_id": "seg_1",
         "video_time_s": 8,
         "frame_index": 240,
@@ -105,7 +105,7 @@
       "body": {
         "evidence_id": "evd_0000000000000003",
         "table_id": "tbl_02",
-        "camera_id": "cam_oshxona_1",
+        "camera_id": "cam_xynese_1",
         "segment_id": "seg_1",
         "video_time_s": 16,
         "frame_index": 480,
@@ -144,7 +144,7 @@
       "body": {
         "evidence_id": "evd_0000000000000004",
         "table_id": "tbl_02",
-        "camera_id": "cam_oshxona_1",
+        "camera_id": "cam_xynese_1",
         "segment_id": "seg_1",
         "video_time_s": 24,
         "frame_index": 720,

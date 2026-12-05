@@ -1,6 +1,6 @@
 {
   "session": {
-    "venue_id": "venue_oshxona",
+    "venue_id": "venue_xynese",
     "mode": "fixture",
     "label": "T1 simulated departure and readiness",
     "initial_dispatch_hold": false
@@ -13,7 +13,7 @@
     {
       "path": "/evidence",
       "body": {
-        "evidence_id": "evd_0000000000000001", "table_id": "tbl_01", "camera_id": "cam_oshxona_1",
+        "evidence_id": "evd_0000000000000001", "table_id": "tbl_01", "camera_id": "cam_xynese_1",
         "segment_id": "seg_1", "video_time_s": 5, "frame_index": 150, "source_kind": "fixture_script"
       }
     },
@@ -33,7 +33,7 @@
     {
       "path": "/evidence",
       "body": {
-        "evidence_id": "evd_0000000000000002", "table_id": "tbl_01", "camera_id": "cam_oshxona_1",
+        "evidence_id": "evd_0000000000000002", "table_id": "tbl_01", "camera_id": "cam_xynese_1",
         "segment_id": "seg_1", "video_time_s": 8, "frame_index": 240, "source_kind": "fixture_script"
       }
     },
@@ -53,7 +53,7 @@
     {
       "path": "/evidence",
       "body": {
-        "evidence_id": "evd_0000000000000003", "table_id": "tbl_01", "camera_id": "cam_oshxona_1",
+        "evidence_id": "evd_0000000000000003", "table_id": "tbl_01", "camera_id": "cam_xynese_1",
         "segment_id": "seg_1", "video_time_s": 18, "frame_index": 540, "source_kind": "fixture_script"
       }
     },

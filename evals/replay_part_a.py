@@ -1,4 +1,4 @@
-"""Score both local Oshxona clips against the Part A replay checkpoints."""
+"""Score both local Xynese clips against the Part A replay checkpoints."""
 
 import argparse
 import json
@@ -35,8 +35,8 @@ class ReplayCase:
 
 
 CASES = (
-    ReplayCase("oshxona_202812", 1.40, 24.25, 33.950),
-    ReplayCase("oshxona_202702", 1.0, None, 43.717),
+    ReplayCase("xynese_202812", 1.40, 24.25, 33.950),
+    ReplayCase("xynese_202702", 1.0, None, 43.717),
 )
 
 PROBE_CLIP = """
@@ -171,7 +171,7 @@ def score_replay(client, args, case, labels, snapshots, duration, final_index):
     evidence = reading["evidence_id"]
     metadata = client.get(f"/evidence/{evidence}").raise_for_status().json()
     assert (metadata["session_id"], metadata["table_id"], metadata["camera_id"], metadata["source_kind"]) == (
-        session, FOREGROUND, "cam_oshxona_1", "camera_real",
+        session, FOREGROUND, "cam_xynese_1", "camera_real",
     )
     assert metadata["video_time_s"] == occupied["video_time_s"]
     assert metadata["segment_id"] == occupied["segment_id"] == setup["segment_id"]
@@ -270,7 +270,7 @@ def main():
     if args.timed_runs < 0:
         parser.error("--timed-runs must be nonnegative")
     revision = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
-    labels = json.loads(Path(__file__).with_name("oshxona_labels.json").read_text())
+    labels = json.loads(Path(__file__).with_name("xynese_labels.json").read_text())
     with TemporaryDirectory(prefix="floormind-replay-eval-") as directory, local_api(Path(directory)) as (client, address, env):
         report = []
         for case in CASES:
@@ -281,7 +281,7 @@ def main():
                     assert report[0][key] == report[1][key]
                 assert client.get("/events", params={"session_id": report[0]["session_id"]}).status_code == 409
                 assert client.get(f"/evidence/{report[0]['evidence_ids'][0]}").status_code == 404
-        restarted = client.post("/sessions", json={"command_id": f"cmd_{uuid4().hex}", "venue_id": "venue_oshxona",
+        restarted = client.post("/sessions", json={"command_id": f"cmd_{uuid4().hex}", "venue_id": "venue_xynese",
                                 "mode": "replay", "replay_id": CASES[-1].replay_id, "label": "Acceptance reset",
                                 "initial_dispatch_hold": True}).raise_for_status().json()["session_id"]
         reset = client.get("/state").raise_for_status().json()

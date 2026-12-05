@@ -39,7 +39,7 @@ type FixtureState = Snapshot & {
 
 const venue = contractExample('## 4. Venue layout files') as VenueLayout
 const f1 = contractExample('**F1 — fixture contextual operations:**') as FixtureState
-const r1 = contractExample('**R1 — real Oshxona replay') as FixtureState
+const r1 = contractExample('**R1 — real Xynese replay') as FixtureState
 const evidence = contractExample('Evidence resources for F1') as { evidence_id: string }[]
 
 async function connect(page: Page, state: () => unknown, revisions: Record<string, number> = {},
@@ -179,7 +179,7 @@ test('F1b renders the supplied rank when a ready four-top can seat the same wait
   await expect(details.getByText('Decision evidence: evd_0000000000000001')).toBeVisible()
   await expect(details.getByText('Fixture verdict: supported')).toBeVisible()
   await queue.getByRole('button', { name: /Clear T2/ }).click()
-  await expect(details.getByText(/T3 · Camera cam_oshxona_1 · Source time 75.0 s · fixture_script/)).toBeVisible()
+  await expect(details.getByText(/T3 · Camera cam_xynese_1 · Source time 75.0 s · fixture_script/)).toBeVisible()
   const cited = details.getByRole('img', { name: 'Cited crop for T3' })
   await expect(cited).toHaveAttribute('src', '/contract-api/evidence/evd_0000000000000003/crop.jpg')
   await expect.poll(() => cited.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
@@ -542,16 +542,18 @@ test('an unbroken replay label wraps inside a 390 pixel viewport', async ({ page
 
 test('Twin and Live Feed share the matching corrected replay clock across tabs', async ({ page }) => {
   const camera = {
-    replays: [{ replay_id: 'oshxona_202812', time_scale: 1.4, usable_until_s: 24.25 }],
+    replays: [{ replay_id: 'xynese_202812', time_scale: 1.4, usable_until_s: 24.25 }],
   }
-  let state: Snapshot = { ...r1, replay_id: 'oshxona_202812', feed: {
+  let state: Snapshot = { ...r1, replay_id: 'xynese_202812', feed: {
     status: 'playing', last_new_frame_video_s: 7, playback_speed: 1,
   } }
+  let stateUnavailable = false
   await page.route('**/contract-api/**', route => {
     switch (new URL(route.request().url()).pathname) {
-      case '/contract-api/state': return route.fulfill({ json: state })
+      case '/contract-api/state': return stateUnavailable ? route.fulfill({ status: 503 }) : route.fulfill({ json: state })
       case '/contract-api/venue': return route.fulfill({ json: { ...venue, camera } })
       case '/contract-api/events': return route.fulfill({ json: { events: [] } })
+      case '/contract-api/demo/replay': return route.fulfill({ json: { reset_enabled: false } })
       default: return route.fulfill({ status: 404, json: {} })
     }
   })
@@ -559,7 +561,7 @@ test('Twin and Live Feed share the matching corrected replay clock across tabs',
   await page.getByRole('button', { name: 'Play Twin feed' }).click()
   const video = page.locator('video')
   await expect(video).toHaveAttribute('src', /VID_20261204_202812/)
-  await expect(page.getByRole('region', { name: 'Restaurant floor' }).getByText('≈8 seats', { exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Restaurant floor' }).getByText(/≈8 seats/).first()).toBeVisible()
   await expect.poll(() => video.evaluate(player => player.currentTime)).toBeGreaterThanOrEqual(5)
   await expect.poll(() => video.evaluate(player => player.playbackRate)).toBeCloseTo(1 / 1.4)
   await video.evaluate(player => { player.dataset.samePlayer = 'yes' })
@@ -575,4 +577,21 @@ test('Twin and Live Feed share the matching corrected replay clock across tabs',
   state = { ...state, feed: { ...state.feed!, last_new_frame_video_s: 21 } }
   await expect(page.getByRole('region', { name: 'Live Feed', exact: true }).getByText('Replay time 15.0 s')).toBeVisible()
   expect(await video.evaluate(player => player.currentTime)).toBeCloseTo(pausedAt, 0)
+
+  state = { ...state, session_id: 'ses_replay_restart', revision: 1,
+    feed: { ...state.feed!, last_new_frame_video_s: 0 } }
+  await expect(video).not.toHaveAttribute('data-same-player', 'yes')
+  await expect.poll(() => video.evaluate(player => player.currentTime)).toBe(0)
+  await page.getByRole('button', { name: 'Play Live Feed feed' }).click()
+  await expect.poll(() => video.evaluate(player => player.paused)).toBe(false)
+  stateUnavailable = true
+  await expect(page.getByRole('region', { name: 'Live Feed', exact: true })
+    .getByText('Replay paused · shared state is stale')).toBeVisible()
+  await expect.poll(() => video.evaluate(player => player.paused)).toBe(true)
+
+  state = { ...state, feed: { ...state.feed!, last_new_frame_video_s: 33.76 } }
+  stateUnavailable = false
+  await expect.poll(() => video.evaluate(player => player.currentTime)).toBeGreaterThan(24)
+  await expect.poll(() => video.evaluate(player => player.paused)).toBe(true)
+  expect(await video.evaluate(player => player.currentTime)).toBeLessThan(24.25)
 })

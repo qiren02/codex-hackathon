@@ -74,8 +74,8 @@ def snapshot(client):
 def timed_case(client, evidence_root, address, checkout, case, *, enabled):
     # These images are labeled schematics. Camera provenance exercises the replay
     # wire and policy gates with a controlled cue, never with a real departure claim.
-    session = command(client, "/sessions", venue_id="venue_oshxona", mode="replay",
-                      replay_id="oshxona_202812", label="CONTROLLED TEST: simulated cue, no real departure",
+    session = command(client, "/sessions", venue_id="venue_xynese", mode="replay",
+                      replay_id="xynese_202812", label="CONTROLLED TEST: simulated cue, no real departure",
                       initial_dispatch_hold=False)["session_id"]
     venue = client.get("/venue").raise_for_status().json()
     command(client, "/staff/checkins", session, staff_id="stf_aisha", name="Aisha", role="server", status="in")
@@ -89,7 +89,7 @@ def timed_case(client, evidence_root, address, checkout, case, *, enabled):
         command(client, "/observations", session, kind="heartbeat", playback="playing", playback_speed=1,
                 **frame, **source)
         proof = {**frame, "evidence_id": f"evd_{uuid4().hex[:16]}", "table_id": table,
-                 "camera_id": "cam_oshxona_1", "source_kind": "camera_real"}
+                 "camera_id": "cam_xynese_1", "source_kind": "camera_real"}
         files = render_evidence(evidence_root, "CONTROLLED TEST", session, venue, proof)
         command(client, "/evidence", session, **proof, **source, files=files)
         return proof["evidence_id"]
@@ -201,7 +201,7 @@ def owner_cases(client, evidence_root, address, checkout):
     command(client, "/owner/summary", f0.session_id, status="unavailable", summary_id="sum_unavailable")
     assert snapshot(client)["owner_summary"] == {"status": "unavailable", "summary_id": "sum_unavailable"}
 
-    session = command(client, "/sessions", venue_id="venue_oshxona", mode="fixture", label="O1 coverage test",
+    session = command(client, "/sessions", venue_id="venue_xynese", mode="fixture", label="O1 coverage test",
                       initial_dispatch_hold=True)["session_id"]
     venue = client.get("/venue").raise_for_status().json()
     source = {"actor": "fixture", "provenance": "simulation"}
@@ -211,7 +211,7 @@ def owner_cases(client, evidence_root, address, checkout):
                 **frame, **source)
         for table in venue["tables"]:
             proof = {**frame, "evidence_id": f"evd_{uuid4().hex[:16]}", "table_id": table["table_id"],
-                     "camera_id": "cam_oshxona_1", "source_kind": "fixture_script"}
+                     "camera_id": "cam_xynese_1", "source_kind": "fixture_script"}
             files = render_evidence(evidence_root, "O1 COVERAGE", session, venue, proof)
             command(client, "/evidence", session, **source, **proof, files=files)
             command(client, "/observations", session, **source, kind="table_observation", table_id=table["table_id"],

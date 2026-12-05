@@ -317,19 +317,28 @@ def camera_mask(camera):
 
 
 def run_replay(client, venue, replay, frames, read_tables, evidence_root, settings,
-               *, monotonic=time.monotonic, sleep=time.sleep, clock=lambda: datetime.now(timezone.utc)):
-    """Start a fresh session and consume one sequential stream at corrected source speed."""
+               *, session_id=None, monotonic=time.monotonic, sleep=time.sleep,
+               clock=lambda: datetime.now(timezone.utc)):
+    """Consume one sequential stream at corrected source speed in a fresh session."""
     frames = iter(frames)
     first = next(frames, None)
     first_read_at = clock()
     cutoff = replay["usable_until_s"]
     if first is None or (cutoff is not None and first.file_time_s >= cutoff):
         raise ValueError("Replay has no usable video frames")
-    response = client.post("/sessions", json={"command_id": f"cmd_{uuid4().hex}", "venue_id": venue["venue_id"],
-                                              "mode": "replay", "replay_id": replay["replay_id"],
-                                              "label": replay["replay_id"], "initial_dispatch_hold": True})
-    response.raise_for_status()
-    session_id = response.json()["session_id"]
+    if session_id is None:
+        response = client.post("/sessions", json={"command_id": f"cmd_{uuid4().hex}", "venue_id": venue["venue_id"],
+                                                  "mode": "replay", "replay_id": replay["replay_id"],
+                                                  "label": replay["replay_id"], "initial_dispatch_hold": True})
+        response.raise_for_status()
+        session_id = response.json()["session_id"]
+    else:
+        response = client.get("/state")
+        response.raise_for_status()
+        state = response.json()
+        if (state["session_id"], state["venue_id"], state["replay_id"]) != (
+                session_id, venue["venue_id"], replay["replay_id"]):
+            raise ValueError("Replay session is no longer active")
     worker = PerceptionWorker(client, session_id, venue, replay["segment_id"], evidence_root, settings)
     scale = replay["time_scale"]
     speed = settings.playback_speed
@@ -417,9 +426,11 @@ def run_replay(client, venue, replay, frames, read_tables, evidence_root, settin
 def main():
     defaults = WorkerSettings()
     parser = argparse.ArgumentParser(description="Run one local FloorMind replay in a new session.")
-    parser.add_argument("replay_id", help="Select oshxona_202812 (R1) or oshxona_202702 (R1b)")
-    parser.add_argument("--venue", default="venue_oshxona")
+    parser.add_argument("replay_id", help="Select xynese_202812 (R1) or xynese_202702 (R1b)")
+    parser.add_argument("--venue", default="venue_xynese")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--session-id", help=argparse.SUPPRESS)
+    parser.add_argument("--ready-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--clip-root", type=Path, default=ROOT, help="Root for paths in the venue layout")
     parser.add_argument("--evidence-root", type=Path,
                         default=os.environ.get("FLOORMIND_EVIDENCE_ROOT", ROOT / ".floormind" / "evidence"))
@@ -458,7 +469,16 @@ def main():
                 readings = YoloPeople(venue, args.weights, args.device, args.confidence,
                                       args.stationary_fraction, obstruction_fraction,
                                       max_sample_gap_s=settings.max_sample_gap_s)
-                result = run_replay(client, venue, replay, frames, readings, args.evidence_root, settings)
+                if args.ready_fd is not None:
+                    first = next(frames, None)
+                    if first is None or (replay["usable_until_s"] is not None
+                                         and first.file_time_s >= replay["usable_until_s"]):
+                        raise ValueError("Replay has no usable video frames")
+                    frames = chain((first,), frames)
+                    os.write(args.ready_fd, b"1")
+                    os.close(args.ready_fd)
+                result = run_replay(client, venue, replay, frames, readings, args.evidence_root, settings,
+                                    session_id=args.session_id)
     except httpx.HTTPStatusError as error:
         parser.exit(1, f"{error.request.method} {error.request.url.path}: {error.response.text}\n")
     except (ValueError, OSError, httpx.RequestError) as error:

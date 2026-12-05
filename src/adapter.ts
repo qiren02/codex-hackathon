@@ -256,10 +256,14 @@ export type CommandResult =
 
 export const newCommandId = () => `cmd_${crypto.randomUUID()}`
 
+export const resetDemoReplay = (sessionId: string) =>
+  sendSharedCommand('/demo/replay/reset', sessionId, {}, newCommandId(), 12000)
+
 // Staff action retries are scoped to one task and lifecycle action.
 const unconfirmedStaffIds = new Map<string, string>()
 
-async function sendSharedCommand(path: string, sessionId: string, body: Record<string, unknown>, attemptId?: string): Promise<CommandResult> {
+async function sendSharedCommand(path: string, sessionId: string, body: Record<string, unknown>,
+                                 attemptId?: string, timeoutMs = 5000): Promise<CommandResult> {
   const staffKey = attemptId ? null : JSON.stringify([sessionId, path, body])
   const commandId = attemptId ?? (staffKey && unconfirmedStaffIds.get(staffKey)) ?? newCommandId()
   if (staffKey) unconfirmedStaffIds.set(staffKey, commandId)
@@ -267,7 +271,7 @@ async function sendSharedCommand(path: string, sessionId: string, body: Record<s
     const response = await fetch(apiBase + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, session_id: sessionId, command_id: commandId }),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     const result = await response.json()
     if (response.status >= 500) return { status: 'unconfirmed', reason: 'Server response failed. Refresh state before retrying.' }
