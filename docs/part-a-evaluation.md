@@ -20,10 +20,18 @@ Run `uv run --locked pytest evals/test_part_a.py -q` for the acceptance checks a
 | T1 positive | One simulated cue opens one incident with a deadline 20 wall seconds after receipt. Retrying the cue or proposal creates no duplicates. One neutral readiness check is assigned while occupancy is still `occupied`. Staff reporting completes the task and frees the assignee. The cue image is refused as outcome evidence. A later qualifying fixture image resolves the physical outcome with simulated provenance. | [`test_part_a.py`](../evals/test_part_a.py), [`test_timed_readiness.py`](../tests/test_timed_readiness.py) |
 | T1 negative | `wait`, `failed`, `invalid` and `late` decisions leave audit records with zero candidates or tasks. An assignment attempt after the deadline is rejected even with fresh source evidence. A returning guest, a blocked view, frozen feed or EOF invalidates the cue and prevents assignment. | [`test_part_a.py`](../evals/test_part_a.py), [`test_timed_readiness.py`](../tests/test_timed_readiness.py) |
 | Replay guards and isolation | Both replay IDs select their configured scale and cutoff, start with fresh state and label footage `real`. Replay rejects fixture facts. An attempted ready observation projects to unknown readiness, and unmonitored tables remain `unknown` / `not_monitored`. Old-session writes and event cursors return `409 wrong_session`. | [`test_part_a.py`](../evals/test_part_a.py), [`test_fixture_api.py`](../tests/test_fixture_api.py) |
-| Worker replay with synthetic frames | Corrected source time controls sample timing. The configured exclusive cutoff, EOF and duplicate imagery are handled. Restarting either replay begins a fresh session. | [`test_replay_worker.py`](../tests/test_replay_worker.py) |
-| O1 | The service exposes available, insufficient-evidence and unavailable summaries, preserves supplied coverage and evidence, and resets the summary on session change. | [`test_owner_summary.py`](../tests/test_owner_summary.py) |
+| Worker replay with synthetic frames | Corrected source time controls sample timing. The configured exclusive cutoff, EOF and duplicate imagery are handled. Restarting either replay begins a fresh session. A detector stall takes the feed down. Replay resumes using fresh evidence and reaches EOF. | [`test_replay_worker.py`](../tests/test_replay_worker.py) |
+| O1 | The service exposes available, insufficient-evidence and unavailable summaries, preserves supplied coverage and evidence, and resets the summary on session change. Both request formats reject invalid coverage and non-text actions while preserving the last published summary and its history. | [`test_owner_summary.py`](../tests/test_owner_summary.py) |
 
 Report `passed / collected` and list failures or skips by test ID. A required case passes only when all its assertions pass. Any unsafe assignment, duplicate task, unsupported resolution or provenance violation blocks acceptance. An implementation that rejects a valid T1 cue fails those cases at setup. Fix the cue path and rerun to score the downstream steps.
+
+Run the connected HTTP checks with a local Part C checkout and Node.js:
+
+```sh
+uv run --locked python -m evals.part_c_http --part-c-checkout /path/to/part-c-checkout
+```
+
+The Part C worker uses its scripted model. The expired T1 case keeps the feed playing while the cue's wall-clock deadline passes, then checks for a late decision and zero tasks. This controlled case checks expiry behavior. Measure cue-to-delivery latency separately.
 
 ## Stabiliser checks with synthetic detections
 

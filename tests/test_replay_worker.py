@@ -304,3 +304,47 @@ def test_replay_paces_corrected_source_time_and_restarts_with_fresh_state(tmp_pa
                          monotonic=lambda: elapsed, sleep=sleep, clock=clock)
     assert restart.session_id != second.session_id
     assert client.get("/state").json()["tables"][1]["last_reliable_video_s"] is None
+
+
+def test_replay_recovers_from_a_detector_stall_using_fresh_seating_evidence(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from floormind.api import create_app
+    from floormind.replay import run_replay
+
+    elapsed = 0.0
+    wall_start = datetime(2026, 12, 5, 4, tzinfo=timezone.utc)
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def clock():
+        return wall_start + timedelta(seconds=elapsed)
+
+    evidence_root = tmp_path / "evidence"
+    client = TestClient(create_app(tmp_path / "state.sqlite3", clock=clock, evidence_root=evidence_root))
+    venue = client.get("/venues/venue_oshxona").json()
+    replay = venue["camera"]["replays"][1]
+    frames = (Frame(index, index / 2, Image.new("RGB", (320, 180), (index, 17, 19))) for index in range(35))
+
+    def read(frame, source_s):
+        if source_s == 10:
+            assert client.get("/state").json()["tables"][1]["occupancy"] == "occupied"
+            sleep(11)
+            stalled = client.get("/state").json()
+            assert stalled["feed"]["status"] == "worker_down"
+            assert stalled["tables"][1]["occupancy"] == "unknown"
+        return {TABLE: TableReading(seated=True, confidence=0.91)}
+
+    run = run_replay(client, venue, replay, frames, read, evidence_root, WorkerSettings(),
+                     monotonic=lambda: elapsed, sleep=sleep, clock=clock)
+    events = client.get("/events", params={"session_id": run.session_id}).json()["events"]
+    feed_states = [event["payload"]["status"] for event in events if event["type"] == "feed_status_changed"]
+    assert feed_states[-3:] == ["worker_down", "playing", "ended"]
+    occupied = [event for event in events if event["type"] == "table_state_changed"
+                and event["payload"]["occupancy"] == "occupied"]
+    assert [event["video_time_s"] for event in occupied] == [5, 15.5]
+    recovered = client.get(f"/evidence/{occupied[-1]['payload']['evidence_id']}").json()
+    assert recovered["frame_index"] == 31
+    assert client.get("/state").json()["tables"][1]["reason"] == "feed_ended"

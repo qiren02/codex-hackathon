@@ -15,6 +15,7 @@ import httpx
 from PIL import Image, ImageDraw
 
 from .evidence import SOURCE_ACTORS
+from .perception import WORKER_HEARTBEAT_TIMEOUT_S
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -228,9 +229,11 @@ class PerceptionWorker:
         self.actor, self.provenance = SOURCE_ACTORS[source_kind]
         self.settings = settings
         self.tables = {table["table_id"]: table for table in venue["tables"] if table["monitored"]}
-        self.stabilizers = {
-            table_id: TableStabilizer(settings, camera["readiness_mode"]) for table_id in self.tables
-        }
+        self.readiness_mode = camera["readiness_mode"]
+        self.reset_tables()
+
+    def reset_tables(self):
+        self.stabilizers = {table_id: TableStabilizer(self.settings, self.readiness_mode) for table_id in self.tables}
         self.cues = {}
 
     @property
@@ -333,7 +336,7 @@ def run_replay(client, venue, replay, frames, read_tables, evidence_root, settin
     mask_size = (320, 180)
     mask = camera_mask(venue["camera"]).resize(mask_size, Image.Resampling.NEAREST)
     seen = set()
-    started = monotonic()
+    started = last_heartbeat_at = monotonic()
     next_sample = next_heartbeat = 0.0
     last_file_s = None
     last_period_s = 0.0
@@ -370,18 +373,33 @@ def run_replay(client, venue, replay, frames, read_tables, evidence_root, settin
             seen.add(fingerprint)
             last_unique = frame, source_s, fingerprint
 
-        if source_s >= next_heartbeat:
+        sample_due = fresh and source_s >= next_sample
+        if source_s >= next_heartbeat or sample_due:
             wait_for(source_s)
+        recovering = monotonic() - last_heartbeat_at >= WORKER_HEARTBEAT_TIMEOUT_S
+        if recovering:
+            worker.reset_tables()
+        if source_s >= next_heartbeat or recovering:
             latest_frame, latest_s, latest_hash = last_unique
+            last_heartbeat_at = monotonic()
             worker.heartbeat(latest_frame, latest_s, "playing", frame_hash=latest_hash)
             last_heartbeat_index = latest_frame.index
             next_heartbeat = source_s + settings.heartbeat_s * speed
-        if fresh and source_s >= next_sample:
-            wait_for(source_s)
+        if sample_due:
             seen_at = clock()
             readings = read_tables(frame, source_s)
-            worker.observe(frame, source_s, readings, seen_at=seen_at,
-                           frame_read_at=frame_read_at, detected_at=clock())
+            # Discard a reading completed after the heartbeat lapsed. The next
+            # frame restores liveness and starts a fresh observation history.
+            if monotonic() - last_heartbeat_at >= WORKER_HEARTBEAT_TIMEOUT_S:
+                continue
+            try:
+                worker.observe(frame, source_s, readings, seen_at=seen_at,
+                               frame_read_at=frame_read_at, detected_at=clock())
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code != 422 or error.response.json().get("reasons") != ["worker_down"]:
+                    raise
+                last_heartbeat_at = -math.inf
+                continue
             period_s = 1 / worker.sample_hz
             next_sample = max(next_sample + period_s, source_s + period_s / 2)
 

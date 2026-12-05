@@ -47,6 +47,57 @@ def test_history_publisher_metadata_is_lifted_without_extending_coverage(fixture
     }
 
 
+@pytest.mark.parametrize("history_envelope", [False, True])
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"coverage": {"known_s": -12, "unknown_s": 100, "denominator_s": 5}}, "invalid_summary_coverage"),
+    ({"coverage": {"known_s": 4, "unknown_s": 3}}, "invalid_summary_coverage"),
+    ({"coverage": {"known_s": 4, "unknown_s": 3, "denominator_s": 7}}, "invalid_summary_coverage"),
+    ({"coverage": {"known_s": 10**350, "unknown_s": 0, "denominator_s": 10}}, "invalid_summary_coverage"),
+    ({"next_action": {"invalid": "object"}}, "invalid_summary_next_action"),
+])
+def test_rejects_invalid_summaries_without_overwriting_published_history(fixture_api, history_envelope, changes, reason):
+    client, evidence_root = fixture_api
+    run = play_fixture(client, "f0", evidence_root=evidence_root)
+    evidence_id = client.get("/state").json()["tables"][1]["evidence_id"]
+    summary = {
+        "summary_id": "sum_valid", "status": "available", "window": {"from_video_s": 0, "to_video_s": 10},
+        "coverage": {"known_s": 4, "unknown_s": 6, "denominator_s": 10},
+        "constraints": [{"kind": "ready_not_seated", "evidence_ids": [evidence_id]}],
+        "next_action": "Check the wait before seating.",
+    }
+    if history_envelope:
+        summary["coverage"].update(unit="source_seconds", sample_size=1, sources=["fixture"])
+    else:
+        summary.update(source="fixture", sample_size=1, evidence_ids=[evidence_id])
+    assert publish(client, run.session_id, "cmd_valid", summary).status_code == 200
+    before = client.get("/state").json()["owner_summary"]
+    params = {"session_id": run.session_id}
+    events = client.get("/events", params=params).json()["events"]
+
+    changes = changes.copy()
+    if "coverage" in changes:
+        metadata = {key: summary["coverage"][key] for key in ("unit", "sample_size", "sources")
+                    if key in summary["coverage"]}
+        changes["coverage"] = {**metadata, **changes["coverage"]}
+    response = publish(client, run.session_id, "cmd_bad_summary", {**summary, **changes, "summary_id": "sum_bad"})
+    assert response.status_code == 422 and response.json()["reasons"] == [reason]
+    assert client.get("/state").json()["owner_summary"] == before
+    after = client.get("/events", params=params).json()["events"]
+    assert after[:-1] == events
+    assert after[-1]["type"] == "command_rejected" and after[-1]["payload"]["reasons"] == [reason]
+
+
+def test_rejects_out_of_window_observed_coverage(fixture_api):
+    client, evidence_root = fixture_api
+    run = play_fixture(client, "f0", evidence_root=evidence_root)
+    response = publish(client, run.session_id, "cmd_bad_observed_coverage", {
+        "summary_id": "sum_bad_observed", "status": "insufficient_evidence", "source": "fixture", "sample_size": 0,
+        "window": {"from_video_s": 0, "to_video_s": 10}, "coverage": {"observed_s": 11, "unknown_s": 0},
+        "evidence_ids": [], "constraints": [], "next_action": None,
+    })
+    assert response.status_code == 422 and response.json()["reasons"] == ["invalid_summary_coverage"]
+
+
 def test_publishes_an_available_summary_and_records_a_non_operational_event(fixture_api):
     client, evidence_root = fixture_api
     run = play_fixture(client, "f0", evidence_root=evidence_root)

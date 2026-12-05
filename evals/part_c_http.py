@@ -3,6 +3,8 @@
 import argparse
 import json
 import subprocess
+import time
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -97,14 +99,26 @@ def timed_case(client, evidence_root, address, checkout, case, *, enabled):
             video_time_s=5, evidence_id=seated, occupancy="occupied", occupant_count=None,
             readiness=None, confidence=0.95, reason="seated_person_5s")
     departure = sample(7, 210)
-    command(client, "/observations", session, **source, kind="likely_departure", observation_id="obs_controlled_cue",
-            table_id=table, video_time_s=7, evidence_id=departure, cue_started_at=timestamp(utc_now()), visibility="usable",
-            confidence=0.7 if case == "wait" else 0.95, detections={"complete_departure": True, "seated_remaining": 0})
+    cue = command(client, "/observations", session, **source, kind="likely_departure",
+                  observation_id="obs_controlled_cue", table_id=table, video_time_s=7, evidence_id=departure,
+                  cue_started_at=timestamp(utc_now()), visibility="usable", confidence=0.7 if case == "wait" else 0.95,
+                  detections={"complete_departure": True, "seated_remaining": 0})
     if case == "invalidated":
         returned = sample(8, 240)
         command(client, "/observations", session, **source, kind="likely_departure_invalidated", observation_id="obs_returned",
                 invalidates_observation_id="obs_controlled_cue", table_id=table, video_time_s=8,
                 evidence_id=returned, reason="guest_returned")
+    if case == "expired":
+        assert snapshot(client)["incidents"][0]["status"] == "open"
+        deadline = datetime.fromisoformat(cue["expires_at"])
+        # Keep liveness and source evidence current while the wall-clock TTL runs out.
+        step = 0
+        while (remaining := (deadline - utc_now()).total_seconds()) > 0:
+            time.sleep(min(remaining, 1))
+            step += 1
+            command(client, "/observations", session, kind="heartbeat", segment_id="seg_1",
+                    video_time_s=7 + step * 0.25, frame_index=210 + step, playback="playing", playback_speed=1,
+                    **source)
     writes = run_part_c(checkout, address)
     actions = [write for write in writes if write["path"] == "/actions"]
     state = snapshot(client)
@@ -123,6 +137,16 @@ def timed_case(client, evidence_root, address, checkout, case, *, enabled):
         assert not actions
     elif case == "invalidated":
         assert state["incidents"][0]["status"] == "invalidated" and not actions
+    elif case == "expired":
+        assert state["feed"]["status"] == "playing"
+        assert state["incidents"][0]["status"] == "expired"
+        assert any(person["eligible_for_new_task"] for person in state["staff"])
+        late, = [item for item in state["decisions"] if item["kind"] == "timed_check"]
+        assert (late["incident_id"], late["status"], late["commit_result"]) == (cue["incident_id"], "late", None)
+        events = event_history(client, session)
+        assert any(event["type"] == "incident_expired" and event["payload"]["incident_id"] == cue["incident_id"]
+                   for event in events)
+        assert not actions and not state["candidates"] and all(event["type"] != "task_assigned" for event in events)
     else:
         action, = actions
         assert action["response"]["result"] == "pending"
@@ -217,7 +241,7 @@ def main():
             timed_case(client, Path(env["FLOORMIND_EVIDENCE_ROOT"]), address, checkout, "check", enabled=False)
         with local_api(base / "readiness", readiness=True) as (client, address, env):
             evidence_root = Path(env["FLOORMIND_EVIDENCE_ROOT"])
-            for case in ("check", "wait", "invalidated", "unavailable_staff"):
+            for case in ("check", "wait", "invalidated", "unavailable_staff", "expired"):
                 timed_case(client, evidence_root, address, checkout, case, enabled=True)
             clearing_case(client, evidence_root, address, checkout, "f1", ["tbl_02", "tbl_01"])
             clearing_case(client, evidence_root, address, checkout, "f1b", ["tbl_01", "tbl_02"])

@@ -1,6 +1,7 @@
 """Store the supplied owner summary as an audit-only command."""
 
 from math import isclose
+from sys import float_info
 
 from .decisions import description
 from .evidence import valid_time
@@ -22,12 +23,34 @@ def validate_evidence(tx, evidence_ids):
             raise Rejected("unknown_evidence", evidence_id=evidence_id)
 
 
+def valid_seconds(value):
+    return valid_time(value) and value <= float_info.max
+
+
 def validate_window(window):
     if not isinstance(window, dict):
         raise Rejected("invalid_summary_window")
     start, end = window.get("from_video_s"), window.get("to_video_s")
-    if not valid_time(start) or not valid_time(end) or start > end:
+    if not valid_seconds(start) or not valid_seconds(end) or start > end:
         raise Rejected("invalid_summary_window")
+
+
+def validate_coverage(coverage, window):
+    if not isinstance(coverage, dict):
+        raise Rejected("invalid_summary_coverage")
+    duration = window["to_video_s"] - window["from_video_s"] if window is not None else None
+    for key in ("observed_s", "overlap_s", "unknown_s"):
+        if key not in coverage:
+            continue
+        value = coverage[key]
+        if not valid_seconds(value) or (duration is not None and value - duration > 1e-6):
+            raise Rejected("invalid_summary_coverage")
+    if coverage.get("unit") == "source_seconds" or "known_s" in coverage or "denominator_s" in coverage:
+        known, unknown, denominator = (coverage.get(key) for key in ("known_s", "unknown_s", "denominator_s"))
+        if (not all(valid_seconds(value) for value in (known, unknown, denominator))
+                or not isclose(known, denominator - unknown, rel_tol=0, abs_tol=1e-6)
+                or (duration is not None and not isclose(denominator, duration, rel_tol=0, abs_tol=1e-6))):
+            raise Rejected("invalid_summary_coverage")
 
 
 def normalize_history_summary(body, constraints):
@@ -42,15 +65,8 @@ def normalize_history_summary(body, constraints):
         raise Rejected("invalid_summary_sample_size")
     if not isinstance(sources, list) or not all(description(source) for source in sources):
         raise Rejected("invalid_summary_source")
-    known, unknown, denominator = (coverage.get(key) for key in ("known_s", "unknown_s", "denominator_s"))
-    window = body["window"]
-    duration = window["to_video_s"] - window["from_video_s"]
-    if (not all(valid_time(value) for value in (known, unknown, denominator))
-            or not isclose(known + unknown, denominator, abs_tol=1e-6)
-            or not isclose(denominator, duration, abs_tol=1e-6)):
-        raise Rejected("invalid_summary_coverage")
     evidence_ids = list(dict.fromkeys(ref for constraint in constraints for ref in constraint["evidence_ids"]))
-    if body["status"] == "available" and not (sources and sample_size and known and evidence_ids):
+    if body["status"] == "available" and not (sources and sample_size and coverage["known_s"] and evidence_ids):
         raise Rejected("invalid_summary_coverage")
     return {**body, "source": ", ".join(dict.fromkeys(sources)) or "unknown",
             "sample_size": sample_size, "evidence_ids": evidence_ids}
@@ -68,10 +84,13 @@ def record_owner_summary(tx, body):
     if required or "window" in body:
         validate_window(body.get("window"))
 
-    if (required or "coverage" in body) and not isinstance(body.get("coverage"), dict):
-        raise Rejected("invalid_summary_coverage")
+    if required or "coverage" in body:
+        validate_coverage(body.get("coverage"), body.get("window"))
     if required and "next_action" not in body:
         raise Rejected("missing_summary_next_action")
+    next_action = body.get("next_action")
+    if next_action is not None and not isinstance(next_action, str):
+        raise Rejected("invalid_summary_next_action")
 
     constraints = body.get("constraints", None if required else [])
     if not isinstance(constraints, list):

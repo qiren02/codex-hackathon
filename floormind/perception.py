@@ -10,6 +10,7 @@ from .state import FRAME_HASH_FIELDS, Rejected, timestamp
 
 FEED_LOSS = {"frozen": "feed_frozen", "worker_down": "worker_down", "ended": "feed_ended"}
 BLOCKED_VIEW = ("view_blocked", "tabletop_blocked", *FEED_LOSS.values(), "stale")
+WORKER_HEARTBEAT_TIMEOUT_S = 10
 
 
 def seconds_since(now, at):
@@ -92,7 +93,7 @@ def feed_wall_status(tx, now):
     if feed["status"] == "ended":
         return "ended"
     last_contact = feed["worker_heartbeat_at"] or tx.runtime["started_at"]
-    if seconds_since(now, last_contact) >= 10:
+    if seconds_since(now, last_contact) >= WORKER_HEARTBEAT_TIMEOUT_S:
         return "worker_down"
     if tx.runtime.get("playback", "playing") == "paused":
         return "paused"
