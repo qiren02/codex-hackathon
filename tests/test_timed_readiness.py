@@ -20,7 +20,7 @@ TABLE = "tbl_01"
 STAFF = "stf_aisha"
 
 
-def start_cue(service):
+def prepare_fixture_cue(service):
     service.start(initial_dispatch_hold=False)
     service.write("/staff/checkins", staff_id=STAFF, name="Aisha", role="server", status="in")
     occupied = service.evidence(TABLE, 5)
@@ -34,15 +34,38 @@ def start_cue(service):
         "video_time_s": 7, "cue_started_at": "2026-12-05T03:59:59Z", "visibility": "usable",
         "confidence": 0.95, "detections": {"complete_departure": True, "seated_remaining": 0},
     }
+    return body
+
+
+def start_cue(service):
+    body = prepare_fixture_cue(service)
     return service.write("/observations", **body), body
+
+
+REPLAY_TABLE = "tbl_02"
+
+
+def prepare_replay_cue(service, *, timings=None):
+    service.start(mode="replay", replay_id="oshxona_202812", initial_dispatch_hold=False)
+    service.write("/staff/checkins", staff_id=STAFF, name="Aisha", role="server", status="in")
+    occupied = service.evidence(REPLAY_TABLE, 5, source_kind="camera_real")
+    source = {"actor": "perception", "provenance": "observed", "table_id": REPLAY_TABLE}
+    service.write("/observations", **source, kind="table_observation", video_time_s=5,
+                  evidence_id=occupied, occupancy="occupied", occupant_count=2, readiness=None,
+                  confidence=0.95, reason="seated_person_5s", **({"timings": timings} if timings else {}))
+    evidence = service.evidence(REPLAY_TABLE, 7, source_kind="camera_real")
+    return {**source, "kind": "likely_departure", "observation_id": "obs_departure", "evidence_id": evidence,
+            "video_time_s": 7, "cue_started_at": "2026-12-05T03:59:59Z", "visibility": "usable",
+            "confidence": 0.95, "detections": {"complete_departure": True, "seated_remaining": 0}}
 
 
 def timed_decision(service, cue, body, *, choice="check_readiness", decision_id=None, status="ok"):
     decision_id = decision_id or f"dec_{uuid4().hex}"
-    deps = {"table_rev": service.deps(TABLE)["table_rev"]}
+    table = body["table_id"]
+    deps = {"table_rev": service.deps(table)["table_rev"]}
     service.decision(decision_id, deps, kind="timed_check", choice=choice, status=status,
                      incident_id=cue["incident_id"], evidence_ids=[body["evidence_id"]])
-    return {"proposal_id": f"prop_{uuid4().hex}", "task_type": "readiness_check", "table_id": TABLE,
+    return {"proposal_id": f"prop_{uuid4().hex}", "task_type": "readiness_check", "table_id": table,
             "incident_id": cue["incident_id"], "decision_id": decision_id, "depends_on": deps,
             "reason": "Check table readiness", "evidence_ids": [body["evidence_id"]],
             "expected_outcome": {"readiness": "ready"}, "assignee_staff_id": STAFF}
@@ -217,3 +240,107 @@ def test_hold_release_and_staff_eligibility_are_checked_at_assignment(service):
     assert service.state()["tasks"] == []
     service.write(f"/staff/{STAFF}/availability", available=True)
     assert service.write(assignment, **request)["result"] == "assigned"
+
+
+@pytest.mark.parametrize("delay,stage,expected", [(1, "policy", 200), (20, "policy", 422), (20, "commit", 422)])
+def test_timed_assignment_checks_wall_deadline_after_policy(tmp_path, wall_clock, delay, stage, expected):
+    class SlowPolicy:
+        assigned = False
+
+        def can_propose(self, context):
+            return []
+
+        def can_assign(self, context):
+            if stage == "policy":
+                wall_clock.advance(delay)
+            self.assigned = True
+            return []
+
+    policy = SlowPolicy()
+
+    def configure(app):
+        def delay_after_policy(_tx):
+            if policy.assigned:
+                wall_clock.advance(delay)
+                policy.assigned = False
+
+        if stage == "commit":
+            app.state.world_hooks.append(delay_after_policy)
+
+    root = tmp_path / "evidence"
+    app = create_app(":memory:", clock=wall_clock, evidence_root=root, operation_policy=policy, configure=configure)
+    with TestClient(app) as client:
+        replay = Service(client, root)
+        body = prepare_replay_cue(replay)
+        cue = replay.write("/observations", **body)
+        action = timed_decision(replay, cue, body)
+        received_at = wall_clock.now
+        result = replay.write("/actions", expected=expected, **action)
+        assert replay.write("/actions", expected=expected, **action) == result
+        state = replay.state()
+        log = events(replay)
+
+    if expected == 422:
+        assert result["reasons"] == ["expired"]
+        assert not state["tasks"] and not state["candidates"]
+        assert state["staff"][0]["committed_task_id"] is None
+        assert state["decisions"][0]["commit_result"] is None
+        assert state["incidents"][0]["status"] == "expired"
+        assert not any(event["type"] in ("task_assigned", "candidate_proposed") for event in log)
+        rejection, = [event for event in log if event["type"] == "proposal_rejected"]
+        assert datetime.fromisoformat(rejection["received_at"]) == received_at
+        assert datetime.fromisoformat(rejection["committed_at"]) == received_at + timedelta(seconds=delay)
+    else:
+        assert result["result"] == "assigned"
+        assignment, = [event for event in log if event["type"] == "task_assigned"]
+        assert datetime.fromisoformat(assignment["received_at"]) == received_at
+        assert datetime.fromisoformat(assignment["committed_at"]) == received_at + timedelta(seconds=delay)
+        assert assignment["payload"]["committed_at"] == assignment["committed_at"]
+        assert datetime.fromisoformat(state["tasks"][0]["assigned_at"]) == received_at + timedelta(seconds=delay)
+
+
+@pytest.mark.parametrize("detections", [
+    {}, {"seated_remaining": 0}, {"complete_departure": True},
+    {"complete_departure": False, "seated_remaining": 0},
+    {"complete_departure": True, "seated_remaining": None},
+    {"complete_departure": True, "seated_remaining": False},
+])
+def test_observed_cue_requires_explicit_complete_departure_and_zero_seated(service, detections):
+    body = prepare_replay_cue(service)
+    result = service.write("/observations", expected=422, **{**body, "detections": detections})
+    assert result["reasons"] == ["invalid_departure_cue"]
+    assert service.state()["incidents"] == []
+    assert all(event["type"] != "likely_departure" for event in events(service))
+
+
+@pytest.mark.parametrize("detections,expected", [
+    ({}, 200), ({"complete_departure": None}, 422),
+    ({"complete_departure": False}, 422), ({"seated_remaining": 1}, 422), ({"seated_remaining": None}, 422),
+])
+def test_scripted_fixture_cues_allow_omission_without_overriding_explicit_detections(service, detections, expected):
+    body = prepare_fixture_cue(service)
+    result = service.write("/observations", expected=expected, **{**body, "detections": detections})
+    if expected == 200:
+        assert result["status"] == "open"
+        assert service.state()["incidents"][0]["provenance"] == "simulation"
+    else:
+        assert result["reasons"] == ["invalid_departure_cue"]
+        assert service.state()["incidents"] == []
+
+
+def test_worker_stage_timings_survive_in_observation_events(service):
+    table_timings = {
+        "frame_read_at": "2026-12-05T03:59:58.900Z",
+        "detection_completed_at": "2026-12-05T03:59:58.950Z",
+    }
+    cue_timings = {
+        "frame_read_at": "2026-12-05T03:59:59.900Z",
+        "detection_completed_at": "2026-12-05T03:59:59.950Z",
+        "cue_created_at": "2026-12-05T03:59:59.975Z",
+    }
+    body = prepare_replay_cue(service, timings=table_timings)
+    service.write("/observations", **body, timings=cue_timings)
+
+    relevant = {event["type"]: event["payload"] for event in events(service)}
+    assert relevant["table_state_changed"]["timings"] == table_timings
+    assert relevant["likely_departure"]["timings"] == cue_timings

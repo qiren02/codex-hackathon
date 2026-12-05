@@ -48,7 +48,7 @@ def work_provenance(tx, candidate):
     return "inferred"
 
 
-def commit_assignment(tx, candidate, decision, staff, baseline):
+def commit_assignment(tx, candidate, decision, staff, baseline, *, assigned_at=None):
     candidate_id = candidate["candidate_id"]
     task_id = tx.next_id("tsk")
     task = {
@@ -65,6 +65,7 @@ def commit_assignment(tx, candidate, decision, staff, baseline):
                 expected_outcome=tx.runtime["candidate_outcomes"][candidate_id],
                 reported={"outcome": None, "at": None}, resolution_evidence_id=None,
                 physical_outcome=physical_outcome("pending"), created_video_s=tx.state["video_time_s"],
+                assigned_at=timestamp(tx.clock() if assigned_at is None else assigned_at),
                 provenance=work_provenance(tx, candidate))
     tx.runtime.setdefault("task_baselines", {})[task_id] = baseline["evidence_id"]
     candidate.update(status="dispatched", task_id=task_id, hold_reason=None)
@@ -74,7 +75,7 @@ def commit_assignment(tx, candidate, decision, staff, baseline):
     table["open_task_ids"].append(task_id)
     staff.update(committed_task_id=task_id, eligible_for_new_task=False)
     decision["commit_result"] = "assigned"
-    tx.emit("task_assigned", "agent", task["provenance"], {**task, "committed_at": timestamp(tx.now)})
+    tx.emit("task_assigned", "agent", task["provenance"], task.copy(), include_commit_time=True)
     tx.bump("candidate_rev")
     tx.bump("staff_rev")
     return {"result": "assigned", "candidate_id": candidate_id, "task_id": task_id}
@@ -129,6 +130,13 @@ def physical_outcome(status, *, evidence=None, now=None):
         "evaluated_at": timestamp(now) if now else None,
         "provenance": evidence["provenance"] if evidence else None,
     }
+
+
+def unresolved_physical_outcome(tx):
+    outcome = physical_outcome("unresolved", now=tx.now)
+    if tx.state["mode"] == "fixture":
+        outcome["provenance"] = "simulation"
+    return outcome
 
 
 def bound_evidence(tx, evidence_id, table_id=None):

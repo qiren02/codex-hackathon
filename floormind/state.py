@@ -82,11 +82,11 @@ class Store:
             db.close()
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, received_at=None):
         with self.lock, self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM sessions ORDER BY sequence DESC LIMIT 1").fetchone()
-            tx = Transaction(db, self.clock(), row)
+            tx = Transaction(db, self.clock, row, received_at=received_at)
             try:
                 yield tx
                 tx.commit()
@@ -97,9 +97,12 @@ class Store:
 
 
 class Transaction:
-    def __init__(self, db, now, row=None):
+    def __init__(self, db, clock, row=None, *, received_at=None):
         self.db = db
-        self.now = now
+        self.clock = clock
+        self.now = clock()
+        self.received_at = self.now if received_at is None else received_at
+        self.assignment_deadline = None
         self.state = json.loads(row["state"]) if row else None
         self.runtime = json.loads(row["runtime"]) if row else {}
         self.events = []
@@ -140,10 +143,12 @@ class Transaction:
         counters[prefix] = counters.get(prefix, 0) + 1
         return f"{prefix}_{counters[prefix]:02d}"
 
-    def emit(self, kind, actor, provenance, payload, video_time_s=None, *, event_id=None):
+    def emit(self, kind, actor, provenance, payload, video_time_s=None, *, event_id=None,
+             include_commit_time=False):
         self.events.append({
             "type": kind,
             "event_id": event_id,
+            "include_commit_time": include_commit_time,
             "actor": actor,
             "provenance": provenance,
             "payload": payload,
@@ -191,6 +196,12 @@ class Transaction:
             (session_id, command_id, status, json.dumps(response)),
         )
 
+    def check_assignment_deadline(self):
+        now = self.clock()
+        if self.assignment_deadline is not None and now >= self.assignment_deadline:
+            raise Rejected("expired")
+        return now
+
     @contextmanager
     def command(self):
         state = json.dumps(self.state)
@@ -200,6 +211,9 @@ class Transaction:
         self.db.execute("SAVEPOINT command")
         try:
             yield
+            if self.assignment_deadline is not None:
+                # A late assignment must roll back its task, staff, and response together.
+                self.flush_events()
         except Rejected:
             self.db.execute("ROLLBACK TO command")
             self.state = json.loads(state)
@@ -208,6 +222,7 @@ class Transaction:
             self.changed = changed
             raise
         finally:
+            self.assignment_deadline = None
             self.db.execute("RELEASE command")
 
     def evidence_record(self, evidence_id):
@@ -275,16 +290,19 @@ class Transaction:
         last = self.db.execute(
             "SELECT COALESCE(MAX(cursor), 0) FROM events WHERE session_id=?", (self.session_id,)
         ).fetchone()[0]
-        at = timestamp(self.now)
+        committed_at = timestamp(self.check_assignment_deadline())
+        received_at = timestamp(self.received_at)
         for cursor, event in enumerate(uncommitted, start=last + 1):
+            if event.pop("include_commit_time"):
+                event["payload"]["committed_at"] = committed_at
             event.update(
                 cursor=cursor,
                 event_id=event["event_id"] or f"evt_{uuid4().hex[:16]}",
                 session_id=self.session_id,
                 venue_id=self.state["venue_id"],
                 segment_id=self.state["segment_id"],
-                received_at=at,
-                committed_at=at,
+                received_at=received_at,
+                committed_at=committed_at,
             )
             self.db.execute("INSERT INTO events VALUES (?, ?, ?)", (self.session_id, cursor, json.dumps(event)))
 

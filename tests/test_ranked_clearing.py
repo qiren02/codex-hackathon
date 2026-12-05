@@ -45,16 +45,17 @@ class Service:
             if table["table_id"] in tables
         }}
 
-    def evidence(self, table_id, video_time):
+    def evidence(self, table_id, video_time, *, source_kind="fixture_script"):
         venue = self.client.get("/venue").json()
         evidence_id = f"evd_{uuid4().hex[:16]}"
         fields = {
             "evidence_id": evidence_id, "table_id": table_id, "video_time_s": video_time,
             "camera_id": "cam_oshxona_1", "segment_id": "seg_1",
-            "frame_index": int(video_time * 30), "source_kind": "fixture_script",
+            "frame_index": int(video_time * 30), "source_kind": source_kind,
         }
         files = render_evidence(self.evidence_root, "test", self.session_id, venue, fields)
-        self.write("/evidence", actor="fixture", provenance="simulation", files=files, **fields)
+        actor, provenance = ("perception", "observed") if source_kind == "camera_real" else ("fixture", "simulation")
+        self.write("/evidence", actor=actor, provenance=provenance, files=files, **fields)
         return evidence_id
 
     def table(self, table_id, video_time, readiness, *, reason=None, evidence_id=None):
@@ -172,6 +173,10 @@ def test_f1_and_f1b_run_the_matched_world_and_compare_clearing_orders(service):
         assert first["assignee_staff_id"] == "stf_aisha"
         by_table = {task["table_id"]: task for task in state["tasks"]}
         assert by_table["tbl_01"]["status"] == "unresolved"
+        assert by_table["tbl_01"]["physical_outcome"]["provenance"] == "simulation"
+        unresolved, = [event for event in history if event["type"] == "task_unresolved"]
+        assert unresolved["provenance"] == "simulation"
+        assert unresolved["payload"]["physical_outcome"] == by_table["tbl_01"]["physical_outcome"]
         assert by_table["tbl_02"]["status"] == "resolved"
         assert by_table["tbl_02"]["physical_outcome"]["provenance"] == "simulation"
         assert state["ranking"]["candidate_ids"] == []

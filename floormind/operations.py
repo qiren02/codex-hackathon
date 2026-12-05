@@ -10,7 +10,7 @@ from .state import Rejected
 from .task_lifecycle import (
     BLOCKED_VIEW, OPEN, assignment_staff, by_id, commit_assignment, current_evidence, decision_for,
     duplicate_work, outcome_evidence, physical_outcome, record_candidate, record_staff_report, release_staff,
-    remove_open_task, task_for,
+    remove_open_task, task_for, unresolved_physical_outcome,
 )
 
 
@@ -292,11 +292,13 @@ def unresolve_clearing(tx, body, task):
         raise Rejected("invalid_task_status")
     if not description(body.get("reason")):
         raise Rejected("invalid_outcome")
-    task.update(status="unresolved", physical_outcome=physical_outcome("unresolved", now=tx.now))
+    outcome = unresolved_physical_outcome(tx)
+    task.update(status="unresolved", physical_outcome=outcome)
     tx.table(task["table_id"])["operational_status"] = None
     remove_open_task(tx, task)
     release_staff(tx, task)
-    tx.emit("task_unresolved", "agent", "inferred", {**task, "unresolved_reason": body["reason"]})
+    tx.emit("task_unresolved", "agent", outcome["provenance"] or "inferred",
+            {**task, "unresolved_reason": body["reason"]})
     return {key: task[key] for key in ("task_id", "status", "physical_outcome")}
 
 
@@ -305,29 +307,21 @@ def register_operations(app, add_command, policy):
     app.state.world_hooks.append(lambda tx: maintain_clearing(tx, policy))
 
     def propose(tx, body):
-        try:
-            if not identifier(body.get("proposal_id"), "prop"):
-                raise Rejected("invalid_proposal_id")
-            task_type = body.get("task_type")
-            if task_type == "clear_table":
-                return propose_clearing(tx, body, policy)
-            if task_type == "readiness_check" and "propose" in app.state.timed_handlers:
-                return app.state.timed_handlers["propose"](tx, body)
-            raise Rejected("invalid_task_type")
-        except Rejected as error:
-            raise Rejected(*error.reasons, event="proposal_rejected",
-                           decision_id=body.get("decision_id"), **error.payload) from error
+        if not identifier(body.get("proposal_id"), "prop"):
+            raise Rejected("invalid_proposal_id")
+        task_type = body.get("task_type")
+        if task_type == "clear_table":
+            return propose_clearing(tx, body, policy)
+        if task_type == "readiness_check" and "propose" in app.state.timed_handlers:
+            return app.state.timed_handlers["propose"](tx, body)
+        raise Rejected("invalid_task_type")
 
     def assign(tx, body, candidate_id):
-        try:
-            candidate = by_id(tx, "candidates", "candidate_id", candidate_id)
-            handler = app.state.timed_handlers.get("assign")
-            if handler and candidate and candidate["task_type"] == "readiness_check":
-                return handler(tx, body, candidate)
-            return assign_clearing(tx, body, candidate_id, policy)
-        except Rejected as error:
-            raise Rejected(*error.reasons, event="assign_rejected", candidate_id=candidate_id,
-                           decision_id=body.get("decision_id"), **error.payload) from error
+        candidate = by_id(tx, "candidates", "candidate_id", candidate_id)
+        handler = app.state.timed_handlers.get("assign")
+        if handler and candidate and candidate["task_type"] == "readiness_check":
+            return handler(tx, body, candidate)
+        return assign_clearing(tx, body, candidate_id, policy)
 
     def run_task(tx, body, task_id, operation, clearing_handler):
         task = task_for(tx, task_id)
@@ -350,8 +344,8 @@ def register_operations(app, add_command, policy):
     agent = {"actor": "agent", "provenance": "inferred"}
     staff = {"actor": "staff", "provenance": "external"}
     add_command(app, "/decisions", record_decision, **agent)
-    add_command(app, "/actions", propose, alias="proposal_id", **agent)
-    add_command(app, "/candidates/{candidate_id}/assign", assign, **agent)
+    add_command(app, "/actions", propose, alias="proposal_id", gate_rejection_event="proposal_rejected", **agent)
+    add_command(app, "/candidates/{candidate_id}/assign", assign, gate_rejection_event="assign_rejected", **agent)
     add_command(app, "/candidates/{candidate_id}/verification", verify_candidate, actor="verifier", provenance="inferred")
     add_command(app, "/tasks/{task_id}/ack", acknowledge, **staff)
     add_command(app, "/tasks/{task_id}/report-done", report_done, **staff)

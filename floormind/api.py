@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -27,6 +27,16 @@ def error_response(tx, status, error, **fields):
 
 def wrong_session(tx):
     return error_response(tx, 409, "wrong_session", current_session_id=tx.session_id)
+
+
+def command_body(body: dict):
+    try:
+        json.dumps(body, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as error:
+        raise RequestValidationError([{
+            "loc": ("body",), "type": "value_error", "msg": "Expected finite UTF-8 JSON",
+        }]) from error
+    return body
 
 
 def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=None,
@@ -54,14 +64,20 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
         allow_headers=["Content-Type"],
     )
 
+    @app.middleware("http")
+    async def capture_receipt(request, call_next):
+        if request.method == "POST":
+            request.state.received_at = app.state.store.clock()
+        return await call_next(request)
+
     @app.exception_handler(RequestValidationError)
     async def invalid_http_request(request, error):
         with app.state.store.transaction() as tx:
             return error_response(tx, 422, "rejected", reasons=["invalid_request"])
 
     @app.post("/sessions", status_code=201)
-    def start_session(body: dict):
-        with app.state.store.transaction() as tx:
+    def start_session(request: Request, body: dict = Depends(command_body)):
+        with app.state.store.transaction(received_at=request.state.received_at) as tx:
             command_id = body.get("command_id")
             if not valid_command_id(command_id):
                 return error_response(tx, 422, "rejected", reasons=["invalid_command_id"])
@@ -208,10 +224,18 @@ def valid_command_id(command_id):
     return isinstance(command_id, str) and command_id.startswith("cmd_") and len(command_id) > 4
 
 
-def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=None):
+def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=None,
+                gate_rejection_event=None):
     """Run an input handler in the same transaction as its events and idempotent response."""
-    def endpoint(request: Request, body: dict):
-        with app.state.store.transaction() as tx:
+    def record_result(tx, command_id, alias_id, status, result):
+        result = {"revision": tx.revision, **result}
+        if isinstance(alias_id, str):
+            tx.remember(alias, alias_id, {"status": status, "body": result})
+        tx.record_response(tx.session_id, command_id, status, result)
+        return JSONResponse(result, status_code=status)
+
+    def endpoint(request: Request, body: dict = Depends(command_body)):
+        with app.state.store.transaction(received_at=request.state.received_at) as tx:
             if tx.state is None or body.get("session_id") != tx.session_id:
                 return wrong_session(tx)
             command_id = body.get("command_id")
@@ -233,20 +257,18 @@ def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=N
                     if maintain:
                         for hook in app.state.world_hooks:
                             hook(tx)
+                    return record_result(tx, command_id, alias_id, 200, result)
             except Rejected as error:
                 event_actor, event_provenance = actor, provenance
                 if actor == "perception" and (body.get("actor"), body.get("provenance")) == ("fixture", "simulation"):
                     event_actor, event_provenance = "fixture", "simulation"
-                tx.emit(error.event, event_actor, event_provenance, {"reasons": error.reasons, **error.payload})
-                result = {"error": "rejected", "reasons": error.reasons, **error.payload}
-                status = 422
-            else:
-                status = 200
-            result = {"revision": tx.revision, **result}
-            if isinstance(alias_id, str):
-                tx.remember(alias, alias_id, {"status": status, "body": result})
-            tx.record_response(tx.session_id, command_id, status, result)
-            return JSONResponse(result, status_code=status)
+                event, payload = error.event, error.payload
+                if gate_rejection_event and event == "command_rejected":
+                    event = gate_rejection_event
+                    payload = {"decision_id": body.get("decision_id"), **request.path_params, **payload}
+                tx.emit(event, event_actor, event_provenance, {"reasons": error.reasons, **payload})
+                result = {"error": "rejected", "reasons": error.reasons, **payload}
+                return record_result(tx, command_id, alias_id, 422, result)
 
     app.add_api_route(path, endpoint, methods=["POST"], name=handler.__name__)
 

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 from .decisions import identifier, timezone_timestamp
 from .evidence import valid_time
-from .perception import FEED_LOSS, check_table_freshness, newer_frame, register_feed_frame
+from .perception import FEED_LOSS, check_table_freshness, newer_frame, observation_timings, register_feed_frame
 from .state import Rejected, timestamp
 from .task_lifecycle import BLOCKED_VIEW, bound_evidence, by_id, current_evidence
 
@@ -27,11 +27,14 @@ def open_cue(tx, body):
         raise Rejected("not_monitored")
     confidence = body.get("confidence")
     detections = body.get("detections")
+    if not isinstance(detections, dict):
+        raise Rejected("invalid_departure_cue")
+    scripted = tx.state["mode"] == "fixture"
+    complete_departure = detections.get("complete_departure", True if scripted else None)
+    seated_remaining = detections.get("seated_remaining", 0 if scripted else None)
     if (not timezone_timestamp(body.get("cue_started_at")) or body.get("visibility") != "usable"
-            or not valid_time(confidence) or confidence > 1 or not isinstance(detections, dict)
-            or detections.get("complete_departure", True) is not True
-            or type(detections.get("seated_remaining", 0)) is not int
-            or detections.get("seated_remaining", 0) != 0):
+            or not valid_time(confidence) or confidence > 1 or complete_departure is not True
+            or type(seated_remaining) is not int or seated_remaining != 0):
         raise Rejected("invalid_departure_cue")
     if table["occupancy"] != "occupied":
         raise Rejected("obsolete")
@@ -57,13 +60,15 @@ def open_cue(tx, body):
         "incident_id": tx.next_id("inc"), "kind": "likely_departure", "status": "open",
         "table_id": table["table_id"], "observation_id": body["observation_id"],
         "opened_video_s": evidence["video_time_s"], "cue_started_at": body["cue_started_at"],
-        "received_at": timestamp(tx.now), "expires_at": timestamp(tx.now + timedelta(seconds=CUE_TTL_SECONDS)),
+        "received_at": timestamp(tx.received_at),
+        "expires_at": timestamp(tx.received_at + timedelta(seconds=CUE_TTL_SECONDS)),
         "evidence_id": evidence["evidence_id"], "provenance": body["provenance"],
     }
     tx.state["incidents"].append(incident)
     table["open_incident_ids"].append(incident["incident_id"])
     tx.emit("likely_departure", body["actor"], body["provenance"], {
         **incident, **{key: body[key] for key in ("visibility", "confidence", "detections")},
+        **observation_timings(body),
     }, evidence["video_time_s"])
     return {key: incident[key] for key in ("incident_id", "status", "expires_at")}
 
@@ -80,7 +85,8 @@ def invalidate_cue(tx, incident, reason, *, body=None):
     if body is None:
         tx.emit("likely_departure_invalidated", "system", "inferred", payload)
         return
-    payload.update(observation_id=body["observation_id"], evidence_id=body["evidence_id"])
+    payload.update(observation_id=body["observation_id"], evidence_id=body["evidence_id"],
+                   **observation_timings(body))
     tx.emit("likely_departure_invalidated", body["actor"], body["provenance"], payload, body["video_time_s"])
 
 

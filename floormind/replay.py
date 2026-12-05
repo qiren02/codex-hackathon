@@ -59,7 +59,7 @@ class TableReading:
 class TableStabilizer:
     """Hold per-table facts and a departure cue independently in source time."""
 
-    def __init__(self, settings, readiness_mode):
+    def __init__(self, settings, readiness_mode="off"):
         self.settings = settings
         self.readiness_mode = readiness_mode
         self.occupancy = "unknown"

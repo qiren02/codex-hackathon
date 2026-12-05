@@ -1,5 +1,7 @@
 """Commit neutral readiness checks through the shared task lifecycle."""
 
+from datetime import datetime
+
 from .decisions import dependencies_match, description, evidence_ids_valid
 from .departure import incident_for, maintain_cues, observe_cue, transition_cue
 from .operations import call_policy, cancel_candidate
@@ -7,6 +9,7 @@ from .state import Rejected
 from .task_lifecycle import (
     BLOCKED_VIEW, assignment_staff, by_id, commit_assignment, current_evidence, decision_for, duplicate_work,
     outcome_evidence, physical_outcome, record_candidate, record_staff_report, remove_open_task,
+    unresolved_physical_outcome,
 )
 
 CHECK = "readiness_check"
@@ -72,7 +75,10 @@ def assign_check(tx, candidate, decision, staff_id, policy, table, incident, evi
     staff = assignment_staff(tx, staff_id)
     call_policy(tx, policy, "can_assign", task_type=CHECK, candidate=candidate, decision=decision,
                 table=table, incident=incident, evidence=evidence, staff=staff)
-    return commit_assignment(tx, candidate, decision, staff, evidence)
+    if incident is not None:
+        tx.assignment_deadline = datetime.fromisoformat(incident["expires_at"])
+    assigned_at = tx.check_assignment_deadline()
+    return commit_assignment(tx, candidate, decision, staff, evidence, assigned_at=assigned_at)
 
 
 def assign_pending_check(tx, body, candidate, policy):
@@ -152,9 +158,7 @@ def unresolve_check(tx, body, task):
     pending_outcome(task)
     if not description(body.get("reason")):
         raise Rejected("invalid_outcome")
-    outcome = physical_outcome("unresolved", now=tx.now)
-    if tx.state["mode"] == "fixture":
-        outcome["provenance"] = "simulation"
+    outcome = unresolved_physical_outcome(tx)
     return update_outcome(tx, task, outcome, unresolved_reason=body["reason"])
 
 

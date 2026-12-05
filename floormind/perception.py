@@ -38,7 +38,12 @@ def table_state(occupancy, readiness):
     return "unknown"
 
 
-def publish_table(tx, table, fields, actor, video_time, *, event_id=None):
+def observation_timings(body):
+    timings = body.get("timings")
+    return {"timings": timings} if isinstance(timings, dict) and timings else {}
+
+
+def publish_table(tx, table, fields, actor, video_time, *, event_id=None, event_fields=None):
     facts_changed = any(table[key] != fields[key] for key in ("occupancy", "readiness"))
     old_facts = {key: table[key] for key in ("occupancy", "readiness", "occupant_count")}
     table.update(fields)
@@ -46,7 +51,8 @@ def publish_table(tx, table, fields, actor, video_time, *, event_id=None):
         table["table_rev"] += 1
         table["state_since_video_s"] = video_time
     if facts_changed or any(table[key] != value for key, value in old_facts.items()):
-        tx.emit("table_state_changed", actor, table["provenance"], table.copy(), video_time, event_id=event_id)
+        payload = {**table, **(event_fields or {})}
+        tx.emit("table_state_changed", actor, table["provenance"], payload, video_time, event_id=event_id)
     if facts_changed:
         tx.mark_operational_change(table["table_id"])
     return facts_changed or old_facts["occupant_count"] != table["occupant_count"]
@@ -337,7 +343,8 @@ def table_observation(tx, body):
         fields["last_reliable_video_s"] = video_time
     identity = json.dumps([tx.session_id, table_id, frame["frame_index"], video_time])
     event_id = f"evt_{hashlib.sha256(identity.encode()).hexdigest()[:16]}"
-    changed = publish_table(tx, table, fields, body["actor"], video_time, event_id=event_id)
+    timings = observation_timings(body)
+    changed = publish_table(tx, table, fields, body["actor"], video_time, event_id=event_id, event_fields=timings)
     if evidence_id and readiness == "ready" and reason != "tabletop_blocked":
         ready_evidence = tx.runtime.setdefault("ready_evidence", {})
         previous_ready = ready_evidence.get(table_id, {})
@@ -356,7 +363,7 @@ def table_observation(tx, body):
     )
     if not changed and occupancy != "unknown" and evidence_id and awaiting_outcome:
         tx.emit("table_evidence_refreshed", body["actor"], body["provenance"], {
-            "table_id": table_id, "table_rev": table["table_rev"], "evidence_id": evidence_id,
+            "table_id": table_id, "table_rev": table["table_rev"], "evidence_id": evidence_id, **timings,
         }, video_time)
     check_table_freshness(tx)
     return {"table_id": table_id, "result": "changed" if changed else "refreshed", "table_rev": table["table_rev"]}

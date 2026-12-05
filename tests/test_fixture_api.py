@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -359,3 +360,29 @@ def test_older_view_cannot_repopulate_a_frozen_table(client, wall_clock):
     report = fixture_table(client, session, "cmd_delayed", "tbl_02", 4, frame_index=90)
     assert report["result"] == "ignored"
     assert client.get("/state").json()["tables"][1]["occupancy"] == "unknown"
+
+
+@pytest.mark.parametrize("path,payload", [
+    ("/decisions", {"decision_id": "dec_audit", "status": "failed", "kind": "hold",
+                    "model_output": {"nested": [{"result": "INVALID_JSON_TOKEN"}]}}),
+    ("/owner/summary", {"summary_id": "sum_audit", "status": "unavailable",
+                        "coverage": {"nested": [{"result": "INVALID_JSON_TOKEN"}]}}),
+])
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-1e999", r'"\ud800"'])
+def test_invalid_nested_json_is_rejected_before_storing_state_or_audit(client, path, payload, token):
+    session = start(client)
+    body = {"session_id": session, "command_id": "cmd_audit", **payload}
+    content = json.dumps(body).replace('"INVALID_JSON_TOKEN"', token)
+    response = client.post(path, content=content, headers={"content-type": "application/json"})
+    assert response.status_code == 422
+    assert response.json() == {"error": "rejected", "reasons": ["invalid_request"], "revision": 1}
+    state = client.get("/state")
+    assert state.status_code == 200
+    assert state.json()["decisions"] == []
+    assert state.json()["owner_summary"] == {"status": "unavailable"}
+    events = client.get("/events", params={"session_id": session})
+    assert events.status_code == 200
+    assert [event["type"] for event in events.json()["events"]] == ["session_started"]
+
+    valid = client.post(path, json=body)
+    assert valid.status_code == 200
