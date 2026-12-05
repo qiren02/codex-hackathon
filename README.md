@@ -40,6 +40,8 @@ curl http://127.0.0.1:8000/state
 
 The player prints the session ID for `GET /events?session_id=…&after=0`. Part B reads `GET /venue` and polls `GET /state`. Run `uv run pytest` to check the HTTP API. The default database and incoming evidence directory are under `.floormind/`. Set `FLOORMIND_DB` or `FLOORMIND_EVIDENCE_ROOT` to use another local path. The API and the fixture player must share the same evidence directory.
 
+Use the [Part A acceptance evaluation](docs/part-a-evaluation.md) to run the contract checks and score both Oshxona replays.
+
 ## Run an Oshxona replay
 
 Keep the API running and install the worker’s vision dependencies in the same Python environment. If the clip files are Git LFS pointers, run `git lfs pull` or point `--clip-root` at a local checkout with the video files. Use the same `FLOORMIND_EVIDENCE_ROOT` in both terminals if you set it.
