@@ -37,9 +37,15 @@ def record_candidate(tx, body, hold_reason=None):
     tx.runtime.setdefault("candidate_outcomes", {})[candidate["candidate_id"]] = body["expected_outcome"]
     tx.state["candidates"].append(candidate)
     tx.table(candidate["table_id"])["open_candidate_ids"].append(candidate["candidate_id"])
-    tx.emit("candidate_proposed", "agent", "inferred", candidate.copy())
+    tx.emit("candidate_proposed", "agent", work_provenance(tx, candidate), candidate.copy())
     tx.bump("candidate_rev")
     return candidate
+
+
+def work_provenance(tx, candidate):
+    if tx.state["mode"] == "fixture" and candidate["task_type"] == "readiness_check":
+        return "simulation"
+    return "inferred"
 
 
 def commit_assignment(tx, candidate, decision, staff, baseline):
@@ -59,7 +65,7 @@ def commit_assignment(tx, candidate, decision, staff, baseline):
                 expected_outcome=tx.runtime["candidate_outcomes"][candidate_id],
                 reported={"outcome": None, "at": None}, resolution_evidence_id=None,
                 physical_outcome=physical_outcome("pending"), created_video_s=tx.state["video_time_s"],
-                provenance="inferred")
+                provenance=work_provenance(tx, candidate))
     tx.runtime.setdefault("task_baselines", {})[task_id] = baseline["evidence_id"]
     candidate.update(status="dispatched", task_id=task_id, hold_reason=None)
     tx.state["tasks"].append(task)
@@ -68,7 +74,7 @@ def commit_assignment(tx, candidate, decision, staff, baseline):
     table["open_task_ids"].append(task_id)
     staff.update(committed_task_id=task_id, eligible_for_new_task=False)
     decision["commit_result"] = "assigned"
-    tx.emit("task_assigned", "agent", "inferred", {**task, "committed_at": timestamp(tx.now)})
+    tx.emit("task_assigned", "agent", task["provenance"], {**task, "committed_at": timestamp(tx.now)})
     tx.bump("candidate_rev")
     tx.bump("staff_rev")
     return {"result": "assigned", "candidate_id": candidate_id, "task_id": task_id}
@@ -95,6 +101,22 @@ def release_staff(tx, task):
         tx.bump("staff_rev")
 
 
+def record_staff_report(tx, body, task, allowed_outcomes):
+    if body.get("staff_id") != task["assignee_staff_id"]:
+        raise Rejected("wrong_assignee")
+    if task["status"] not in BUSY:
+        raise Rejected("invalid_task_status")
+    outcome = body.get("outcome")
+    note = body.get("note")
+    if outcome not in allowed_outcomes or (note is not None and not isinstance(note, str)):
+        raise Rejected("invalid_outcome")
+    task.update(status="reported_done", reported={"outcome": outcome, "at": timestamp(tx.now)})
+    if task["task_type"] == "clear_table":
+        tx.table(task["table_id"])["operational_status"] = None
+    tx.emit("task_reported_done", "staff", "external", {**task, "note": note})
+    release_staff(tx, task)
+
+
 def remove_open_task(tx, task):
     open_ids = tx.table(task["table_id"])["open_task_ids"]
     if task["task_id"] in open_ids:
@@ -105,8 +127,7 @@ def physical_outcome(status, *, evidence=None, now=None):
     return {
         "status": status, "evidence_id": evidence["evidence_id"] if evidence else None,
         "evaluated_at": timestamp(now) if now else None,
-        "provenance": ("simulation" if evidence["source_kind"] == "fixture_script" else "observed")
-        if evidence else None,
+        "provenance": evidence["provenance"] if evidence else None,
     }
 
 

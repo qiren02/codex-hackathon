@@ -349,6 +349,11 @@ def table_observation(tx, body):
     elif reason == "tabletop_blocked":
         tx.runtime.get("ready_evidence", {}).pop(table_id, None)
     awaiting_outcome = any(table[key] for key in ("open_incident_ids", "open_candidate_ids", "open_task_ids"))
+    awaiting_outcome = awaiting_outcome or any(
+        task["table_id"] == table_id and task["task_type"] == "readiness_check"
+        and task["status"] == "completed" and task["physical_outcome"]["status"] == "pending"
+        for task in tx.state["tasks"]
+    )
     if not changed and occupancy != "unknown" and evidence_id and awaiting_outcome:
         tx.emit("table_evidence_refreshed", body["actor"], body["provenance"], {
             "table_id": table_id, "table_rev": table["table_rev"], "evidence_id": evidence_id,

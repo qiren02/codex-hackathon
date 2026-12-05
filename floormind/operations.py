@@ -6,28 +6,35 @@ from .decisions import (
     RANKING_CHOICES, contextual_tables, dependencies_match, description, evidence_ids_valid, identifier, record_decision,
     timezone_timestamp,
 )
-from .state import Rejected, timestamp
+from .state import Rejected
 from .task_lifecycle import (
-    BLOCKED_VIEW, BUSY, OPEN, assignment_staff, by_id, commit_assignment, current_evidence, decision_for,
-    duplicate_work, outcome_evidence, physical_outcome, record_candidate, release_staff, remove_open_task, task_for,
+    BLOCKED_VIEW, OPEN, assignment_staff, by_id, commit_assignment, current_evidence, decision_for,
+    duplicate_work, outcome_evidence, physical_outcome, record_candidate, record_staff_report, release_staff,
+    remove_open_task, task_for,
 )
 
 
 class FixturePolicy:
-    """The signed clearing rules exercised against labeled test-harness inputs."""
+    """The operation rules exercised against labeled test-harness inputs."""
 
     @staticmethod
     def can_propose(context):
+        if context.get("task_type") == "readiness_check":
+            return []
         table = context["table"]
         return [] if (table["occupancy"], table["readiness"]) == ("vacant", "needs_clearing") else ["obsolete"]
 
     @staticmethod
     def can_assign(context):
+        if context.get("task_type") == "readiness_check":
+            return []
         verification = context["candidate"]["verification"]
         return [] if verification and verification["origin"] == "test_harness" else ["verification_required"]
 
     @staticmethod
     def can_resolve(context):
+        if context.get("task_type") == "readiness_check":
+            return [] if context["evidence"]["provenance"] == "simulation" else ["evidence_not_current"]
         return [] if context["evidence"]["source_kind"] == "fixture_script" else ["evidence_not_current"]
 
 
@@ -264,17 +271,7 @@ def acknowledge(tx, body, task_id):
 
 
 def report_clearing_done(tx, body, task):
-    if body.get("staff_id") != task["assignee_staff_id"]:
-        raise Rejected("wrong_assignee")
-    if task["status"] not in BUSY:
-        raise Rejected("invalid_task_status")
-    note = body.get("note")
-    if body.get("outcome") != "done" or (note is not None and not isinstance(note, str)):
-        raise Rejected("invalid_outcome")
-    task.update(status="reported_done", reported={"outcome": "done", "at": timestamp(tx.now)})
-    tx.table(task["table_id"])["operational_status"] = None
-    tx.emit("task_reported_done", "staff", "external", {**task, "note": note})
-    release_staff(tx, task)
+    record_staff_report(tx, body, task, ("done",))
     return {"task_id": task["task_id"], "status": task["status"]}
 
 
@@ -323,6 +320,10 @@ def register_operations(app, add_command, policy):
 
     def assign(tx, body, candidate_id):
         try:
+            candidate = by_id(tx, "candidates", "candidate_id", candidate_id)
+            handler = app.state.timed_handlers.get("assign")
+            if handler and candidate and candidate["task_type"] == "readiness_check":
+                return handler(tx, body, candidate)
             return assign_clearing(tx, body, candidate_id, policy)
         except Rejected as error:
             raise Rejected(*error.reasons, event="assign_rejected", candidate_id=candidate_id,
