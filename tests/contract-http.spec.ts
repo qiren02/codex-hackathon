@@ -22,6 +22,7 @@ test('connected UI waits for ranked and committed snapshots and drops a retired 
   let stateReads = 0
   await page.route('**/contract-api/**', async route => {
     const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
+    if (path === '/events') return route.fulfill({ json: { events: [] } })
     if (route.request().method() === 'POST') {
       posts.push({ path, body: route.request().postDataJSON() })
       await route.fulfill({ json: { revision: state.revision + 1 } })
@@ -84,6 +85,7 @@ test('a lost check-in response retries its ID and the next party gets a new comm
   const ids: string[] = []
   await page.route('**/contract-api/**', async route => {
     const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
+    if (path === '/events') return route.fulfill({ json: { events: [] } })
     if (path === '/venue') return route.fulfill({ json: venue })
     if (path === '/state') return route.fulfill({ json: state })
     if (path !== '/host/parties') return route.fulfill({ status: 404, json: { error: 'Unavailable' } })
@@ -126,6 +128,7 @@ test('an unconfirmed check-in leaves dispatch available and preserves the retry 
   const checkInIds: string[] = []
   await page.route('**/contract-api/**', async route => {
     const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
+    if (path === '/events') return route.fulfill({ json: { events: [] } })
     if (path === '/venue') return route.fulfill({ json: venue })
     if (path === '/state') return route.fulfill({ json: state })
     if (path === '/host/parties') {
@@ -161,6 +164,7 @@ test('retry waits for an accepted post-failure poll and keeps keyboard focus pen
   let finishRetry: (() => Promise<void>) | undefined
   await page.route('**/contract-api/**', async route => {
     const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
+    if (path === '/events') return route.fulfill({ json: { events: [] } })
     if (path === '/venue') return route.fulfill({ json: venue })
     if (path === '/state') {
       if (polls.length === 0) {

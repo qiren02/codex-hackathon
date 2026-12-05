@@ -1,5 +1,5 @@
 import { contractExample } from './contract-examples.mjs'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import type { Snapshot, VenueLayout } from '../src/adapter'
 
 test.skip(!process.env.FLOORMIND_TEST_CONTRACT, 'Set FLOORMIND_TEST_CONTRACT=1 to run HTTP fixture tests')
@@ -42,7 +42,8 @@ const f1 = contractExample('**F1 — fixture contextual operations:**') as Fixtu
 const r1 = contractExample('**R1 — real Oshxona replay') as FixtureState
 const evidence = contractExample('Evidence resources for F1') as { evidence_id: string }[]
 
-async function connect(page: Page, state: () => unknown, revisions: Record<string, number> = {}) {
+async function connect(page: Page, state: () => unknown, revisions: Record<string, number> = {},
+  events?: (route: Route) => Promise<void>) {
   const posts: { path: string; body: Record<string, unknown> }[] = []
   await page.route('**/contract-api/**', async route => {
     const request = route.request()
@@ -56,6 +57,10 @@ async function connect(page: Page, state: () => unknown, revisions: Record<strin
     } else if (request.method() === 'GET') {
       if (path === '/state') return route.fulfill({ json: state() })
       if (path === '/venue') return route.fulfill({ json: venue })
+      if (path === '/events') {
+        if (events) return events(route)
+        return route.fulfill({ json: { events: [] } })
+      }
       const record = evidence.find(item => path === `/evidence/${item.evidence_id}`)
       if (record) return route.fulfill({ json: record })
       if (/^\/evidence\/evd_[a-f0-9]+\/crop\.jpg$/.test(path)) {
@@ -446,4 +451,91 @@ test('malformed dispatch and task fields preserve the last accepted floor', asyn
     state = valid
     await expect(refreshError).toHaveCount(0)
   }
+})
+
+test('replay retries a transient event lookup failure while showing unavailable provenance', async ({ page }) => {
+  const current = { ...f1, session_id: r1.session_id, mode: r1.mode, replay_id: r1.replay_id }
+  let state: FixtureState = current
+  let eventLookups = 0
+  let markFirstFailure!: () => void
+  const firstFailure = new Promise<void>(resolve => { markFirstFailure = resolve })
+  await connect(page, () => state, {}, async route => {
+    eventLookups += 1
+    if (eventLookups === 1) {
+      await route.fulfill({ status: 503, json: { error: 'Temporary event lookup failure' } })
+      markFirstFailure()
+      return
+    }
+    await route.fulfill({ json: {
+      session_id: current.session_id,
+      events: [{ type: 'session_started', payload: { label: 'Controlled test: simulated cue' } }],
+    } })
+  })
+  await firstFailure
+  await expect(page.getByText('Replay session · provenance unavailable', { exact: true })).toBeVisible()
+  await expect(page.getByText('Replay session · Controlled test: simulated cue')).toBeVisible()
+  expect(eventLookups).toBe(2)
+})
+
+test('replay displays its session label and hides superseded ranking reasons', async ({ page }) => {
+  const current = { ...f1, session_id: r1.session_id, mode: r1.mode, replay_id: r1.replay_id }
+  let state: FixtureState = current
+  await connect(page, () => state, {}, route => route.fulfill({ json: {
+    session_id: current.session_id,
+    events: [{ type: 'session_started', payload: { label: 'Controlled test: simulated cue' } }],
+  } }))
+  await expect(page.getByText('Replay session · Controlled test: simulated cue')).toBeVisible()
+
+  const queue = page.getByRole('region', { name: 'Ranked work' })
+  const top = queue.getByRole('listitem').first()
+  await expect(top).toContainText('Only pending work')
+  state = { ...current, revision: current.revision + 1, ranking: { ...current.ranking!, status: 'stale' } }
+  await expect(queue.getByText('Updating priorities. Showing the previous order.')).toBeVisible()
+  await expect(top).toContainText('Clear T1')
+  await expect(top).not.toContainText('Only pending work')
+  state = { ...current, revision: current.revision + 2 }
+  await expect(top).toContainText('Only pending work')
+})
+
+test('a labeled fixture keeps its provenance and distinguishes stale ranked from current unranked work', async ({ page }) => {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function (type: string, ...args: unknown[]) {
+      if (type.startsWith('webgl')) return null
+      return Reflect.apply(getContext, this, [type, ...args])
+    } as typeof getContext
+  })
+  const fixture = {
+    ...f1,
+    ranking: { ...f1.ranking!, status: 'stale' as const },
+    candidates: [...f1.candidates, {
+      candidate_id: 'cnd_guest', table_id: 'tbl_01', task_type: 'guest_check', status: 'pending',
+      reason: 'Host requested assistance', task_id: null,
+    }],
+  }
+  await connect(page, () => fixture, {}, route => route.fulfill({ json: {
+    session_id: fixture.session_id,
+    events: [{ type: 'session_started', payload: { label: 'Controlled T1: simulated cue' } }],
+  } }))
+  await expect(page.getByText('Simulated fixture', { exact: true })).toBeVisible()
+  await expect(page.getByText('Fixture session · Controlled T1: simulated cue')).toBeVisible()
+
+  const floor = page.getByRole('region', { name: 'Restaurant floor' })
+  await floor.getByRole('button', { name: /T1, 2 seats/ }).click()
+  const details = page.getByRole('region', { name: 'Details' })
+  await expect(details.getByRole('button', { name: 'Clear T1 · Previous ranking' })).toBeVisible()
+  await expect(details.getByText('Only pending work')).toHaveCount(0)
+  await details.getByRole('button', { name: /Assist guests at T1.*Host requested assistance/ }).click()
+  await expect(details.getByText('Host requested assistance', { exact: true })).toBeVisible()
+})
+
+test('an unbroken replay label wraps inside a 390 pixel viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const label = 'ContinuousReplay'.repeat(8)
+  await connect(page, () => r1, {}, route => route.fulfill({ json: {
+    session_id: r1.session_id,
+    events: [{ type: 'session_started', payload: { label } }],
+  } }))
+  await expect(page.getByText(`Replay session · ${label}`, { exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 })

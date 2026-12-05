@@ -20,6 +20,8 @@ h2{font-size:1.12rem}
 p{color:var(--muted);margin-top:.45rem;line-height:1.45}
 .heading,.actions{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
 .heading{justify-content:space-between;margin-bottom:1.3rem}
+.heading>div:first-child{min-width:0}
+.session-source{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,310px);gap:1rem}
 .floor,.queue,.ask{border:1px solid #3b5650;border-radius:12px;background:var(--surface)}
 .floor{height:clamp(370px,60vh,680px);position:relative;overflow:hidden}
@@ -41,7 +43,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface);paddin
 video{display:block;width:min(100%,930px);max-height:72vh;background:#060b0a;margin-top:1rem}
 label{display:block;margin-top:.75rem}
 .fallback{display:grid;gap:.5rem;padding:4rem 1rem 1rem}
-@media(max-width:900px){.workspace{grid-template-columns:1fr}.queue{grid-row:2}}
+@media(max-width:900px){.workspace{grid-template-columns:minmax(0,1fr)}.queue{grid-row:2}}
 @media(max-width:600px){.shell{display:block}.rail{padding:.8rem 1rem;border-right:0}.brand{margin:0 0 .7rem}nav{display:flex;flex-wrap:wrap}main{padding:1rem}.floor{height:400px}}
 
 .crop{display:block;width:100%;border-radius:8px;margin-top:.75rem}
@@ -53,3 +55,10 @@ label{display:block;margin-top:.75rem}
 .selected-marker{display:inline-block;margin-left:.6rem;color:var(--accent)}
 .decision-evidence figure{margin:.5rem 0 1rem;padding:.5rem;border:1px solid #55716c;border-radius:8px}
 .decision-evidence figcaption{font-size:.9rem;color:var(--muted)}
+.table-label{padding:.25rem .4rem;min-width:64px;font-size:.76rem;line-height:1.2}
+.table-label small{font-size:.7rem;font-weight:400}
+.table-label span{margin-top:.12rem}
+.table-label span:nth-child(n+4){max-width:92px;white-space:normal}
+.details .crop{max-height:112px;object-fit:contain;background:#102120}
+.table-observation{margin:.55rem 0}
+.table-observation summary{cursor:pointer;color:var(--muted)}
