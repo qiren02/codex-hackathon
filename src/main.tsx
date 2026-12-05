@@ -113,6 +113,8 @@ function App() {
   const tasks = snapshot.tasks ?? []
   const tableNames = new Map(tables.map(table => [table.id, table.name]))
   const owner = snapshot.raw?.owner_summary
+  const agent = snapshot.raw?.agent
+  const queueUnavailable = snapshot.ranking === null || snapshot.rankingStatus === 'unavailable'
   const openGuestLocations = new Set(snapshot.raw?.guest_requests?.filter(request => request.status === 'open').map(request => request.table_id))
   const sendStaffCommand = (action: StaffCommand) => sendStaffAction(action, snapshot.sessionId)
   const currentCommand = command?.session === snapshot.sessionId ? command : null
@@ -152,9 +154,10 @@ function App() {
   const selectedEvidence = evidence?.session === evidenceSession && evidence.record.evidence_id === evidenceId
     && evidence.record.table_id === tableId ? evidence.record : null
   const unmappedFollow = view.mode === 'follow' && view.workId !== null && view.cameraEntityId === null
+  const needsOverview = view.mode === 'overview' || unmappedFollow
   useEffect(() => {
-    if (unmappedFollow) resetCamera(version => version + 1)
-  }, [unmappedFollow])
+    if (needsOverview) resetCamera(version => version + 1)
+  }, [needsOverview])
   const cameraTable = tables.find(table => table.id === view.cameraEntityId)
   const target: [number, number, number] = cameraTable ? [cameraTable.x, 0, cameraTable.z] : [0, 0, 0]
   const home = () => { dispatch({ type: 'overview' }); resetCamera(version => version + 1) }
@@ -184,7 +187,7 @@ function App() {
         <header className="heading"><div><h1>Shift floor</h1><p>{sourceLabel}</p>{connectionError && <p role="status">{connectionError}</p>}</div>
           <div className="actions">
             <button aria-pressed={staffVisible} onClick={() => setStaffVisible(visible => !visible)}>Staff tasks</button>
-            <button onClick={() => dispatch({ type: 'follow' })} aria-pressed={view.mode === 'follow'}>Follow priority</button>
+            <button onClick={() => dispatch({ type: 'follow' })} disabled={!!connectionError} aria-pressed={view.mode === 'follow'}>Follow priority</button>
             <button className="primary" disabled={!!snapshot.waitingPartySize || !!(apiBase && !snapshot.raw) || operatorLocked || !!connectionError} onClick={() => {
               if (apiBase) void runCommand(session => checkInParty(session, 4))
               else dispatch({ type: 'snapshot', snapshot: fixtureSnapshot(snapshot.sessionId, true) })
@@ -268,10 +271,12 @@ function App() {
             <h2>Priority decisions</h2>
             <p>{snapshot.dispatchHeld ? 'Dispatch held' : 'Dispatch enabled'} · {snapshot.waitingPartySize ? `Party of ${snapshot.waitingPartySize} waiting` : 'No waiting party'}</p>
             {snapshot.holdReason && <p>{snapshot.holdReason}</p>}
+            {agent && agent.status !== 'idle' && <p>Agent status · {agent.status}{agent.detail && ` · ${agent.detail}`}</p>}
+            {connectionError && snapshot.ranking && <p>Showing the last accepted ranking.</p>}
             {snapshot.rankingStatus && snapshot.rankingStatus !== 'current' && <p>Ranking {snapshot.rankingStatus}</p>}
             {snapshot.decidedAt && <p>Decided {snapshot.decidedAt}{snapshot.evaluatedRevision == null ? '' : ` · Evaluated revision ${snapshot.evaluatedRevision}`}</p>}
-            {!snapshot.ranking && <p>Queue unavailable</p>}
-            {snapshot.ranking?.length === 0 && (!snapshot.rankingStatus || snapshot.rankingStatus === 'current') && <p>No pending tasks</p>}
+            {queueUnavailable && <p>Queue unavailable</p>}
+            {!connectionError && snapshot.ranking?.length === 0 && (!snapshot.rankingStatus || snapshot.rankingStatus === 'current') && <p>No pending tasks</p>}
             <ol>{snapshot.ranking?.map(work => <li key={work.id}>
               <button aria-pressed={view.workId === work.id}
                 onClick={() => dispatch({ type: 'select', entityId: work.entityId, workId: work.id })}>

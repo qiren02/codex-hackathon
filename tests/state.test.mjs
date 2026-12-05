@@ -51,6 +51,15 @@ test('a stale ranking keeps the previous follow target', () => {
   assert.equal(state.entityId, 'table-2')
 })
 
+test('an unavailable ranking does not move the camera while following', () => {
+  let state = updateView(initialView, { type: 'snapshot', snapshot: before })
+  state = updateView(state, { type: 'follow' })
+  state = updateView(state, { type: 'snapshot', snapshot: { ...after, ranking: null } })
+  assert.equal(state.entityId, 'table-2')
+  assert.equal(state.cameraEntityId, 'table-2')
+  assert.equal(state.mode, 'follow')
+})
+
 test('projects the contract venue and F1 snapshot without inventing readiness or rank', async () => {
   const { projectSnapshot } = await import('../src/adapter.ts')
   const venue = contractExample('## 4. Venue layout files')

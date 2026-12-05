@@ -35,6 +35,7 @@ export type Snapshot = {
   replay_id?: string | null
   video_time_s: number
   feed?: { status: string; last_new_frame_video_s?: number | null }
+  agent?: { status: string; detail?: string | null }
   dispatch_hold: { hold: boolean; reason?: string | null }
   waiting_parties: { size: number; status: string }[]
   guest_requests?: { table_id: string; status: string }[]
@@ -121,6 +122,8 @@ export function parseSnapshot(value: unknown): Snapshot {
       !records(value.candidates, ['candidate_id', 'table_id', 'task_type', 'status', 'reason']) ||
       !records(value.staff, ['staff_id', 'name', 'role'], ['checked_in', 'available']) ||
       !records(value.tasks, ['task_id', 'table_id', 'assignee_staff_id', 'task_type', 'status', 'reason']) ||
+      (value.agent != null && (!object(value.agent) || typeof value.agent.status !== 'string' ||
+        (value.agent.detail != null && typeof value.agent.detail !== 'string'))) ||
       (value.decisions != null && !records(value.decisions, ['decision_id', 'kind', 'choice', 'reason'])) ||
       (value.guest_requests != null && !records(value.guest_requests, ['table_id', 'status'])) ||
       (value.ranking !== null && (!object(value.ranking) || typeof value.ranking.status !== 'string' ||

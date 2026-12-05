@@ -389,7 +389,11 @@ test('an incomplete newer snapshot preserves the accepted view until a full refr
   state = incomplete
   await expect(page.getByText('Shared state refresh failed.', { exact: false })).toBeVisible()
   await expect(queue.getByRole('listitem').first()).toContainText('Only pending work')
-  state = { ...incomplete, staff: f1.staff }
+  await expect(queue.getByText('Showing the last accepted ranking.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Follow priority' })).toBeDisabled()
+  state = { ...incomplete, staff: f1.staff, agent: { status: 'unavailable', detail: 'Model connection lost' } }
   await expect(queue.getByText('Queue unavailable')).toBeVisible()
+  await expect(queue.getByText('Agent status · unavailable · Model connection lost')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Follow priority' })).toBeEnabled()
   await expect(page.getByText('Shared state refresh failed.', { exact: false })).toHaveCount(0)
 })
