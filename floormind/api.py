@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, Response
 
 from .evidence import register_evidence
 from .operations import register_operations
+from .owner_summary import record_owner_summary
 from .perception import check_feed_wall_time, observe, projected_state
 
 from .state import Rejected, Store, new_session, utc_now
@@ -184,6 +185,7 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
     add_command(app, "/staff/checkins", staff_checkin, actor="staff", provenance="external")
     add_command(app, "/staff/{staff_id}/availability", staff_available, actor="staff", provenance="external")
     add_command(app, "/dispatch/hold", dispatch_hold, actor="operator", provenance="external")
+    add_command(app, "/owner/summary", record_owner_summary, actor="agent", provenance="inferred", maintain=False)
 
     register_operations(app, add_command, operation_policy)
 
@@ -204,7 +206,7 @@ def valid_command_id(command_id):
     return isinstance(command_id, str) and command_id.startswith("cmd_") and len(command_id) > 4
 
 
-def add_command(app, path, handler, *, actor, provenance, alias=None):
+def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=None):
     """Run an input handler in the same transaction as its events and idempotent response."""
     def endpoint(request: Request, body: dict):
         with app.state.store.transaction() as tx:
@@ -221,12 +223,14 @@ def add_command(app, path, handler, *, actor, provenance, alias=None):
                 previous = tx.recalled(alias, alias_id)
                 if previous is not None:
                     return JSONResponse(previous["body"], status_code=previous["status"])
-            maintain_world(app, tx)
+            if maintain:
+                maintain_world(app, tx)
             try:
                 with tx.command():
                     result = handler(tx, body, **request.path_params)
-                    for hook in app.state.world_hooks:
-                        hook(tx)
+                    if maintain:
+                        for hook in app.state.world_hooks:
+                            hook(tx)
             except Rejected as error:
                 event_actor, event_provenance = actor, provenance
                 if actor == "perception" and (body.get("actor"), body.get("provenance")) == ("fixture", "simulation"):
