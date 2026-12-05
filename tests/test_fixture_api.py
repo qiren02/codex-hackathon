@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from floormind.api import create_app
 
@@ -216,6 +217,67 @@ def test_late_repeat_correction_restores_last_distinct_feed_timestamp(client, wa
     assert state["feed"]["status"] == "playing"
 
     wall_clock.advance(1)
+    assert client.get("/state").json()["feed"]["status"] == "frozen"
+
+
+@pytest.mark.parametrize("earlier_jpeg_first", [True, False])
+def test_jpeg_registration_corrects_a_repeated_table_reading_and_feed_advance(
+    client, tmp_path, wall_clock, earlier_jpeg_first,
+):
+    session = start(client)
+    evidence_root = tmp_path / "evidence"
+    evidence_root.mkdir()
+    image = Image.new("RGB", (40, 40), "red")
+    image.save(evidence_root / "first.jpg", comment=b"earlier")
+    image.save(evidence_root / "second.jpg", comment=b"later")
+    assert (evidence_root / "first.jpg").read_bytes() != (evidence_root / "second.jpg").read_bytes()
+
+    def register(index, video_time, filename):
+        evidence_id = f"evd_{index:016x}"
+        post(client, session, f"cmd_jpeg_{index}", "/evidence", evidence_id=evidence_id,
+             table_id="tbl_02", camera_id="cam_oshxona_1", segment_id="seg_1",
+             frame_index=index, video_time_s=video_time, source_kind="fixture_script",
+             files={"frame": filename, "crop": filename}, actor="fixture", provenance="simulation")
+        return evidence_id
+
+    fixture_heartbeat(client, session, "cmd_first_frame", 10, 1)
+    fixture_table(client, session, "cmd_other_table", "tbl_01", 1, frame_index=10)
+    before = client.get("/state").json()
+    wall_clock.advance(2)
+    if earlier_jpeg_first:
+        register(10, 1, "first.jpg")
+        observation = {}
+    else:
+        observation = {"evidence_id": register(20, 2, "second.jpg")}
+        registered = client.get("/state").json()
+        assert registered["video_time_s"] == before["video_time_s"]
+        assert registered["feed"]["last_new_frame_at"] == before["feed"]["last_new_frame_at"]
+        assert registered["tables"] == before["tables"]
+    fixture_heartbeat(client, session, "cmd_second_frame", 20, 2)
+    fixture_table(client, session, "cmd_ready", "tbl_02", 2, frame_index=20, **observation)
+    accepted = client.get("/state").json()
+    assert accepted["tables"][1]["readiness"] == "ready"
+    assert accepted["feed"]["last_new_frame_video_s"] == 2
+
+    if earlier_jpeg_first:
+        later_evidence = register(20, 2, "second.jpg")
+    else:
+        register(10, 1, "first.jpg")
+        later_evidence = observation["evidence_id"]
+    corrected = client.get("/state").json()
+    assert corrected["video_time_s"] == 2
+    assert corrected["feed"]["last_new_frame_video_s"] == 1
+    assert corrected["feed"]["last_new_frame_at"] == before["feed"]["last_new_frame_at"]
+    assert corrected["feed"]["worker_heartbeat_at"] == accepted["feed"]["worker_heartbeat_at"]
+    assert corrected["tables"][0] == accepted["tables"][0]
+    table = corrected["tables"][1]
+    assert (table["occupancy"], table["readiness"], table["stale"]) == ("unknown", "unknown", True)
+    assert table["last_reliable_video_s"] is None
+    assert table["table_rev"] == accepted["tables"][1]["table_rev"] + 1
+
+    result = fixture_table(client, session, "cmd_repeated", "tbl_02", 2, evidence_id=later_evidence)
+    assert (result["result"], result["table_rev"]) == ("ignored", table["table_rev"])
+    wall_clock.advance(3)
     assert client.get("/state").json()["feed"]["status"] == "frozen"
 
 

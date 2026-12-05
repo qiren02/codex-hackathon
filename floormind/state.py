@@ -270,15 +270,27 @@ class Transaction:
     def repeated_frame(self, segment_id, index, video_time, pixel_hash):
         if segment_id == self.state["segment_id"] and self.known_repeat(index, video_time):
             return True
+        if self.runtime.get("registered_hashes_indexed"):
+            return False
+        # Evidence lookups must still reject repeats before a legacy session's first frame write.
         return self.db.execute(
             """
             SELECT 1 FROM frames
-            WHERE session_id=? AND segment_id=? AND frame_index<?
+            WHERE session_id=? AND segment_id=?
+              AND (json_extract(metadata, '$.video_time_s'), frame_index) < (?, ?)
               AND json_extract(metadata, '$.pixel_hash')=?
             LIMIT 1
             """,
-            (self.session_id, segment_id, index, pixel_hash),
+            (self.session_id, segment_id, video_time, index, pixel_hash),
         ).fetchone() is not None
+
+    def registered_frames(self):
+        rows = self.db.execute(
+            "SELECT frame_index, metadata FROM frames WHERE session_id=? AND segment_id=?",
+            (self.session_id, self.state["segment_id"]),
+        )
+        for row in rows:
+            yield {"frame_index": row["frame_index"], **json.loads(row["metadata"])}
 
     def frame(self, segment_id, index):
         return self.db.execute(
@@ -413,6 +425,7 @@ def new_session(tx, layout, body, replay):
         "table_frames": {},
         "feed_frame": None,
         "seen_feed_hashes": {},
+        "registered_hashes_indexed": True,
         "playing_since": at,
         "last_frame_change_at": None,
     }

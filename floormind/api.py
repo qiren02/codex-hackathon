@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from .evidence import register_evidence
 from .operations import register_operations
 from .owner_summary import record_owner_summary
-from .perception import check_feed_wall_time, feed_wall_status, observe, projected_state
+from .perception import check_feed_wall_time, feed_wall_status, observe, projected_state, reconcile_frame_hashes
 
 from .state import CommitRejected, Rejected, Store, new_session, utc_now
 from .timed_readiness import register_timed_readiness
@@ -191,7 +191,10 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
             return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     def add_evidence(tx, body):
-        return register_evidence(tx, body, app.state.evidence_root)
+        evidence = register_evidence(tx, body, app.state.evidence_root)
+        reconcile_frame_hashes(tx, evidence)
+        check_feed_wall_time(tx)
+        return {"evidence_id": evidence["evidence_id"]}
 
     def add_observation(tx, body):
         return observe(tx, body, app.state.observation_handlers)

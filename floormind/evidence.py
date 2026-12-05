@@ -95,7 +95,7 @@ def register_evidence(tx, body, root):
     if existing:
         if any(existing[key] != value for key, value in meta.items()):
             raise Rejected("evidence_id_conflict")
-        return {"evidence_id": evidence_id}
+        return existing
 
     files = body.get("files")
     if not isinstance(files, dict):
@@ -123,4 +123,4 @@ def register_evidence(tx, body, root):
         (tx.session_id, evidence_id, json.dumps({**meta, **frame_meta}), crop),
     )
     tx.changed = True
-    return {"evidence_id": evidence_id}
+    return {**meta, **frame_meta}

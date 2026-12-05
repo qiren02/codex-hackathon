@@ -151,7 +151,7 @@ def invalidate_repeated_readings(tx, index, video_time):
             continue
         if table["last_reliable_video_s"] == video_time:
             table["last_reliable_video_s"] = None
-        if not table["stale"]:
+        if not table["stale"] or table["occupancy"] != "unknown":
             unknown_table(tx, table, "view_blocked", video_time=video_time)
 
 
@@ -165,7 +165,7 @@ def index_frame_hashes(tx, frame):
     index, video_time = frame["frame_index"], frame["video_time_s"]
     identity = [index, video_time]
     seen = tx.runtime["seen_feed_hashes"]
-    repeated = frame.get("repeated_frame", False)
+    repeated = False
     # Each hash channel identifies its earliest source frame, even when hashes
     # arrive after newer frames or add information to a known repeat.
     for field in FRAME_HASH_FIELDS:
@@ -202,21 +202,35 @@ def update_last_new_frame(tx, advances):
     tx.runtime["last_frame_change_at"] = at
 
 
-def register_feed_frame(tx, frame, *, advance=True):
-    previous = tx.runtime["feed_frame"]
-    index, video_time = frame["frame_index"], frame["video_time_s"]
-    advances = feed_advances(tx)
+def reconcile_frame_hashes(tx, frame):
+    if not tx.runtime.get("registered_hashes_indexed"):
+        # An existing session may have JPEGs registered before hashes were indexed on registration.
+        for registered in tx.registered_frames():
+            index_frame_hashes(tx, registered)
+        tx.runtime["registered_hashes_indexed"] = True
     repeated = index_frame_hashes(tx, frame)
+    advances = feed_advances(tx)
     advance_count = len(advances)
     while advances and tx.known_repeat(*advances[-1][:2]):
         advances.pop()
     if len(advances) != advance_count:
         # Keep the source cursor monotonic when correcting the last good frame.
         update_last_new_frame(tx, advances)
-    if repeated:
+    return repeated
+
+
+def register_feed_frame(tx, frame, *, advance=True):
+    if reconcile_frame_hashes(tx, frame):
         return "repeated"
     if not advance:
         return "unchanged"
+    return advance_feed_frame(tx, frame)
+
+
+def advance_feed_frame(tx, frame):
+    previous = tx.runtime["feed_frame"]
+    index, video_time = frame["frame_index"], frame["video_time_s"]
+    advances = feed_advances(tx)
     if not newer_frame(frame, previous):
         if previous["video_time_s"] == video_time and previous["frame_index"] in (None, index):
             previous["frame_index"] = index
@@ -247,7 +261,6 @@ def add_registered_frame_metadata(tx, frame):
     if "frame_sha256" in frame and frame["frame_sha256"] != metadata["frame_sha256"]:
         raise Rejected("frame_identity_conflict")
     frame.update(metadata)
-    frame["repeated_frame"] = tx.repeated_frame(segment_id, index, frame["video_time_s"], metadata["pixel_hash"])
 
 
 def heartbeat(tx, body):
@@ -308,7 +321,7 @@ def observation_frame(tx, table, body, video_time):
             raise Rejected("evidence_binding_mismatch")
         frame = {
             key: evidence[key]
-            for key in ("video_time_s", "frame_index", "pixel_hash", "frame_sha256", "repeated_frame")
+            for key in ("video_time_s", "frame_index", "pixel_hash", "frame_sha256")
         }
     else:
         index = body.get("frame_index")
@@ -370,6 +383,8 @@ def table_observation(tx, body):
             reason = "readiness_not_assessed"
 
     frame = observation_frame(tx, table, body, video_time)
+    repeated = reconcile_frame_hashes(tx, frame)
+    check_feed_wall_time(tx)
     record = tx.runtime["table_frames"]
     table_id = table["table_id"]
     previous = record.get(table_id)
@@ -380,15 +395,13 @@ def table_observation(tx, body):
         }
     evidence_id = body.get("evidence_id")
     ignored = {"table_id": table_id, "result": "ignored", "table_rev": table["table_rev"]}
-    if (not newer_frame(frame, previous)
+    if (repeated or not newer_frame(frame, previous)
             or not after_invalidation(frame, invalidated_at)
             or tx.state["video_time_s"] - video_time > 15
             or (feed["status"] == "frozen" and not newer_frame(frame, tx.runtime["feed_frame"]))):
         return ignored
 
-    frame_result = register_feed_frame(tx, frame)
-    if frame_result == "repeated":
-        return ignored
+    frame_result = advance_feed_frame(tx, frame)
     if frame_result == "advanced" and feed["status"] == "frozen":
         set_feed_status(tx, "playing")
     record[table_id] = frame
