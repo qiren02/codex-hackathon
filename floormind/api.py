@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
 from .evidence import register_evidence
+from .operations import register_operations
 from .owner_summary import record_owner_summary
 from .perception import check_feed_wall_time, observe, projected_state
 
@@ -27,7 +28,8 @@ def wrong_session(tx):
     return error_response(tx, 409, "wrong_session", current_session_id=tx.session_id)
 
 
-def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=None, configure=None):
+def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=None,
+               operation_policy=None, configure=None):
     app = FastAPI(title="FloorMind", version="0.8.0")
     path = db_path or os.environ.get("FLOORMIND_DB", ROOT / ".floormind" / "state.sqlite3")
     app.state.store = Store(path, clock)
@@ -185,6 +187,8 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
     add_command(app, "/dispatch/hold", dispatch_hold, actor="operator", provenance="external")
     add_command(app, "/owner/summary", record_owner_summary, actor="agent", provenance="inferred", maintain=False)
 
+    register_operations(app, add_command, operation_policy)
+
     if configure:
         configure(app)
     return app
@@ -202,7 +206,7 @@ def valid_command_id(command_id):
     return isinstance(command_id, str) and command_id.startswith("cmd_") and len(command_id) > 4
 
 
-def add_command(app, path, handler, *, actor, provenance, maintain=True):
+def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=None):
     """Run an input handler in the same transaction as its events and idempotent response."""
     def endpoint(request: Request, body: dict):
         with app.state.store.transaction() as tx:
@@ -214,6 +218,11 @@ def add_command(app, path, handler, *, actor, provenance, maintain=True):
             cached = tx.response(tx.session_id, command_id)
             if cached is not None:
                 return JSONResponse(cached[1], status_code=cached[0])
+            alias_id = body.get(alias) if alias else None
+            if isinstance(alias_id, str):
+                previous = tx.recalled(alias, alias_id)
+                if previous is not None:
+                    return JSONResponse(previous["body"], status_code=previous["status"])
             if maintain:
                 maintain_world(app, tx)
             try:
@@ -232,6 +241,8 @@ def add_command(app, path, handler, *, actor, provenance, maintain=True):
             else:
                 status = 200
             result = {"revision": tx.revision, **result}
+            if isinstance(alias_id, str):
+                tx.remember(alias, alias_id, {"status": status, "body": result})
             tx.record_response(tx.session_id, command_id, status, result)
             return JSONResponse(result, status_code=status)
 
