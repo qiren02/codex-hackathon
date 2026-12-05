@@ -1,6 +1,6 @@
 # Project Contract Agreement
 
-The A/B/C interfaces and shared fixture still need team sign-off. This agreement builds on the [shared contract draft](05-shared-contract-draft.md).
+The A/B/C interfaces and shared fixture still need team sign-off. Use the [consolidated integration agreement](build-contract.md) for the implementation baseline and open decisions. It builds on the [shared contract draft](05-shared-contract-draft.md).
 
 ## Cross-module handoff
 
