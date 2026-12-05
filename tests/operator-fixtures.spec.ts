@@ -279,6 +279,16 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
   await expect(owner.getByText('Insufficient evidence')).toBeVisible()
   await expect(owner.getByText('Source time 0–30 s')).toBeVisible()
   await expect(owner.getByText(/Review clearing handoffs|reset delay|table mix mismatch/)).toHaveCount(0)
+
+  state = { ...state, revision: 23, owner_summary: {
+    ...state.owner_summary!, status: 'available',
+    next_action: { invalid: 'object' } as unknown as string,
+  } }
+  await expect(page.getByText('Shared state refresh failed.', { exact: false })).toBeVisible()
+  await expect(owner.getByText('Insufficient evidence')).toBeVisible()
+  state = { ...state, owner_summary: { status: 'available', next_action: 'Review confirmed coverage.' } }
+  await expect(owner.getByText('Review confirmed coverage.')).toBeVisible()
+  await expect(page.getByText('Shared state refresh failed.', { exact: false })).toHaveCount(0)
   expect(posts).toEqual([])
 })
 

@@ -112,6 +112,19 @@ const records = (value: unknown, strings: string[] = [], booleans: string[] = []
     strings.every(key => typeof item[key] === 'string') &&
     booleans.every(key => typeof item[key] === 'boolean'))
 
+function validOwnerSummary(value: unknown): boolean {
+  if (!object(value) || typeof value.status !== 'string' ||
+      !['available', 'insufficient_evidence', 'unavailable'].includes(value.status)) return false
+  const textOrNull = (field: unknown) => field == null || typeof field === 'string'
+  const idsOrNull = (field: unknown) => field == null || (Array.isArray(field) && field.every(id => typeof id === 'string'))
+  return textOrNull(value.source) && textOrNull(value.next_action) && idsOrNull(value.evidence_ids) &&
+    (value.sample_size == null || (typeof value.sample_size === 'number' && Number.isSafeInteger(value.sample_size) && value.sample_size >= 0)) &&
+    (value.window == null || (object(value.window) &&
+      typeof value.window.from_video_s === 'number' && typeof value.window.to_video_s === 'number')) &&
+    (value.constraints == null || (Array.isArray(value.constraints) && value.constraints.every(constraint =>
+      object(constraint) && typeof constraint.kind === 'string' && idsOrNull(constraint.evidence_ids))))
+}
+
 export function parseSnapshot(value: unknown): Snapshot {
   if (!object(value) || typeof value.session_id !== 'string' || typeof value.venue_id !== 'string' ||
       typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
@@ -128,8 +141,7 @@ export function parseSnapshot(value: unknown): Snapshot {
       (value.guest_requests != null && !records(value.guest_requests, ['table_id', 'status'])) ||
       (value.ranking !== null && (!object(value.ranking) || typeof value.ranking.status !== 'string' ||
         !records(value.ranking.items, ['candidate_id', 'reason']))) ||
-      (object(value.owner_summary) && value.owner_summary.constraints != null &&
-        !records(value.owner_summary.constraints, ['kind']))) {
+      (value.owner_summary != null && !validOwnerSummary(value.owner_summary))) {
     throw new Error('Incomplete shared snapshot.')
   }
   return value as unknown as Snapshot
