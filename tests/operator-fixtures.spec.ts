@@ -1,0 +1,272 @@
+import { readFileSync } from 'node:fs'
+import { expect, test, type Page } from '@playwright/test'
+import type { Snapshot, VenueLayout } from '../src/adapter'
+
+test.skip(!process.env.FLOORMIND_TEST_CONTRACT, 'Set FLOORMIND_TEST_CONTRACT=1 to run HTTP fixture tests')
+
+const contract = readFileSync(new URL('../docs/05-shared-contract-draft.md', import.meta.url), 'utf8')
+function example<T>(heading: string): T {
+  const block = contract.split(heading)[1]?.split('```json\n')[1]?.split('```')[0]
+  if (!block) throw new Error(`No JSON example under ${heading}`)
+  return JSON.parse(block) as T
+}
+
+type Stamps = { demand_rev: number; staff_rev: number; candidate_rev: number }
+type Dependencies = { table_rev: Record<string, number> } & Partial<Stamps>
+type Decision = NonNullable<Snapshot['decisions']>[number] & {
+  incident_id?: string
+  candidate_ids?: string[]
+  evidence_ids: string[]
+  decided_at: string
+  commit_result: string | null
+  depends_on: Dependencies
+}
+
+type FixtureState = Snapshot & {
+  stamps: Stamps
+  incidents: {
+    incident_id: string; table_id: string; kind: string; status: string
+    opened_video_s: number; expires_at: string | null; evidence_id: string; provenance: string
+  }[]
+  decisions: Decision[]
+  tables: (Snapshot['tables'][number] & {
+    perception_state: string; operational_status: string | null; table_rev: number
+    open_incident_ids: string[]; open_candidate_ids: string[]; open_task_ids: string[]
+  })[]
+  candidates: (Snapshot['candidates'][number] & { task_id: string | null })[]
+  tasks: (Snapshot['tasks'][number] & {
+    candidate_id: string; decision_id: string; evidence_ids: string[]; created_video_s: number
+  })[]
+  ranking: (NonNullable<Snapshot['ranking']> & {
+    candidate_ids: string[]
+    depends_on: Dependencies
+    items: (NonNullable<Snapshot['ranking']>['items'][number] & { rank: number })[]
+  }) | null
+}
+
+const venue = example<VenueLayout>('## 4. Venue layout files')
+const f1 = example<FixtureState>('**F1 — fixture contextual operations:**')
+const r1 = example<FixtureState>('**R1 — real Oshxona replay')
+const evidence = example<{ evidence_id: string }[]>('Evidence resources for F1')
+
+async function connect(page: Page, state: () => FixtureState, availabilityRevision?: number) {
+  const posts: { path: string; body: Record<string, unknown> }[] = []
+  await page.route('**/contract-api/**', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname.replace('/contract-api', '')
+    if (request.method() === 'POST') {
+      posts.push({ path, body: request.postDataJSON() })
+      if (path === '/staff/stf_ben/availability' && availabilityRevision != null) {
+        await route.fulfill({ json: { revision: availabilityRevision } })
+        return
+      }
+    } else if (request.method() === 'GET') {
+      if (path === '/state') return route.fulfill({ json: state() })
+      if (path === '/venue') return route.fulfill({ json: venue })
+      const record = evidence.find(item => path === `/evidence/${item.evidence_id}`)
+      if (record) return route.fulfill({ json: record })
+    }
+    await route.fulfill({ status: 404, json: { error: 'No fixture response for this request' } })
+  })
+  await page.goto('/')
+  return posts
+}
+
+test('T1 wait records the supplied timed decision without surfacing a recommendation or staff task', async ({ page }) => {
+  const opened: FixtureState = {
+    ...r1, session_id: 'ses_20261204T040000_a107', revision: 7, replay_id: null, mode: 'fixture', footage_kind: 'none',
+    tables: r1.tables.map(table => table.table_id === 'tbl_01' ? {
+      ...table, occupancy: 'occupied', occupant_count: 2, readiness: null, perception_state: 'occupied',
+      reason: 'seated_person_5s', provenance: 'simulation', last_reliable_video_s: 13.1, table_rev: 1,
+      evidence_id: 'evd_0000000000000001', open_incident_ids: ['inc_01'],
+    } : {
+      ...table, occupancy: 'unknown', readiness: 'unknown', perception_state: 'unknown', reason: undefined,
+      provenance: 'inferred', state_since_video_s: 0, last_reliable_video_s: null, table_rev: 0,
+      evidence_id: null, evidence_crop_url: null,
+    }),
+    incidents: [{
+      incident_id: 'inc_01', table_id: 'tbl_01', kind: 'likely_departure', status: 'open',
+      opened_video_s: 13.1, expires_at: '2026-12-04T04:00:20Z',
+      evidence_id: 'evd_0000000000000001', provenance: 'simulation',
+    }],
+    staff: [{ staff_id: 'stf_aisha', name: 'Aisha', role: 'server', checked_in: true, available: true, eligible_for_new_task: true }],
+    stamps: { demand_rev: 0, staff_rev: 1, candidate_rev: 0 },
+  }
+  let state = opened
+  const posts = await connect(page, () => state)
+  const queue = page.getByRole('region', { name: 'Ranked work' })
+  await expect(queue.getByText('Queue unavailable')).toBeVisible()
+
+  state = {
+    ...opened, revision: 8,
+    decisions: [{
+      decision_id: 'dec_wait', kind: 'timed_check', incident_id: 'inc_01', choice: 'wait', status: 'ok',
+      reason: 'Departure cue is inconclusive', evidence_ids: ['evd_0000000000000001'],
+      decided_at: '2026-12-04T04:00:02Z', commit_result: null, depends_on: { table_rev: { tbl_01: 1 }, staff_rev: 1 },
+    }],
+  }
+  await expect(queue.getByText(/wait: Departure cue is inconclusive/)).toBeVisible()
+  await expect(queue.getByText('Queue unavailable')).toBeVisible()
+  await expect(queue.getByRole('listitem')).toHaveCount(0)
+  await expect(queue.getByRole('region', { name: 'Unranked recommendations' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Staff tasks' }).click()
+  const staff = page.getByRole('region', { name: 'Staff work' })
+  await expect(staff.getByText('Aisha · Eligible for new work')).toBeVisible()
+  await expect(staff.getByText('No committed staff tasks')).toBeVisible()
+  await expect(staff.getByRole('article')).toHaveCount(0)
+  expect(posts).toEqual([])
+})
+
+test('F1b renders the supplied rank when a ready four-top can seat the same waiting party', async ({ page }) => {
+  const first = {
+    candidate_id: 'cnd_01', reason: 'T1 has waited longer for clearing', evidence_ids: ['evd_0000000000000001'],
+  }
+  const second = {
+    candidate_id: 'cnd_02', reason: 'No ready table seats the party of four', evidence_ids: ['evd_0000000000000003'],
+  }
+  const pending: FixtureState = {
+    ...f1, revision: 17, dispatch_hold: { hold: true, reason: 'Start-of-shift hold' }, tasks: [],
+    stamps: { demand_rev: 1, staff_rev: 3, candidate_rev: 2 },
+    staff: f1.staff.map(member => ({ ...member, committed_task_id: null, eligible_for_new_task: member.available })),
+    tables: f1.tables.map(table => ({ ...table,
+      operational_status: null, open_task_ids: [],
+      open_candidate_ids: table.table_id === 'tbl_02' ? ['cnd_02'] : table.open_candidate_ids,
+    })),
+    candidates: f1.candidates.map(candidate => ({ ...candidate, status: 'pending', task_id: null })),
+    decisions: [...f1.decisions.slice(0, 2), { ...f1.decisions[2], choice: 'rank_pending', commit_result: null }],
+    ranking: {
+      ...f1.ranking!, decision_id: 'dec_03', candidate_ids: ['cnd_02', 'cnd_01'],
+      items: [{ ...second, rank: 1 }, { ...first, rank: 2 }],
+      depends_on: f1.decisions[2].depends_on,
+    },
+  }
+  let state = pending
+  const posts = await connect(page, () => state)
+  const queue = page.getByRole('region', { name: 'Ranked work' })
+  const floor = page.getByRole('region', { name: 'Restaurant floor' })
+  const ranked = queue.getByRole('listitem')
+  const follow = page.getByRole('button', { name: 'Follow priority' })
+  await expect(queue.getByText(/Party of 4 waiting/)).toBeVisible()
+  await expect(ranked).toHaveText([/Clear T2.*No ready table seats the party of four/, /Clear T1.*waited longer/])
+  await follow.click()
+  await expect(floor).toHaveAttribute('data-focus', 'tbl_02')
+
+  // Both cases use matching inputs and independent session IDs. Orders are supplied by the test snapshots.
+  const readyDecision: Decision = {
+    ...pending.decisions[2], candidate_ids: ['cnd_01', 'cnd_02'],
+    reason: 'T3 can seat the party of four', evidence_ids: ['evd_0000000000000003'],
+  }
+  state = {
+    ...pending, session_id: 'ses_20261204T040000_f1b0',
+    tables: pending.tables.map(table => table.table_id === 'tbl_03'
+      ? { ...table, readiness: 'ready', perception_state: 'ready', reason: 'tabletop_clear' } : table),
+    decisions: [...pending.decisions.slice(0, 2), readyDecision],
+    ranking: {
+      ...pending.ranking!, candidate_ids: ['cnd_01', 'cnd_02'],
+      items: [{ ...first, rank: 1 }, { ...second, rank: 2, reason: 'T3 can seat the party of four' }],
+    },
+  }
+  await expect(ranked).toHaveText([/Clear T1.*waited longer/, /Clear T2.*T3 can seat the party of four/])
+  await expect(queue.getByText(/Party of 4 waiting/)).toBeVisible()
+  await expect(floor).toHaveAttribute('data-focus', 'overview')
+  await expect(floor.getByText(/T3[, ·]+4 seats.*Ready/)).toBeVisible()
+  await follow.click()
+  await expect(floor).toHaveAttribute('data-focus', 'tbl_01')
+  const details = queue.getByRole('region', { name: 'Details' })
+  await expect(details.getByText('Decision evidence: evd_0000000000000001')).toBeVisible()
+  await expect(details.getByText('Fixture verdict: supported')).toBeVisible()
+  expect(posts).toEqual([])
+})
+
+test('Ben availability waits for the snapshot and preserves the committed T2 assignee when T1 is assigned', async ({ page }) => {
+  let state = f1
+  const posts = await connect(page, () => state, 21)
+  await page.getByRole('button', { name: 'Staff tasks' }).click()
+  const staff = page.getByRole('region', { name: 'Staff work' })
+  const markAvailable = staff.getByRole('button', { name: 'Mark available · Ben' })
+  const t2 = staff.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Clear table · T2' }) })
+  await expect(t2.getByText(/Assigned to Aisha/)).toBeVisible()
+  await expect(staff.getByText('Ben · Unavailable for new work')).toBeVisible()
+  await markAvailable.click()
+  await expect(page.getByRole('status').filter({ hasText: 'accepted' })).toBeVisible()
+  expect(posts).toEqual([{
+    path: '/staff/stf_ben/availability',
+    body: { session_id: f1.session_id, command_id: expect.stringMatching(/^cmd_/), available: true },
+  }])
+  await expect(markAvailable).toBeDisabled()
+  await expect(staff.getByText('Ben · Unavailable for new work')).toBeVisible()
+  await expect(staff.getByRole('article')).toHaveCount(1)
+  await expect(t2.getByText(/Assigned to Aisha/)).toBeVisible()
+
+  state = {
+    ...f1, revision: 21, stamps: { ...f1.stamps, staff_rev: 5 },
+    staff: f1.staff.map(member => member.staff_id === 'stf_ben'
+      ? { ...member, available: true, eligible_for_new_task: true } : member),
+    ranking: { ...f1.ranking!, status: 'stale' },
+  }
+  await expect(staff.getByText('Ben · Eligible for new work')).toBeVisible()
+  await expect(staff.getByRole('button', { name: 'Mark unavailable · Ben' })).toBeEnabled()
+  await expect(staff.getByRole('article')).toHaveCount(1)
+  await expect(t2.getByText(/Assigned to Aisha/)).toBeVisible()
+
+  const assignment: Decision = {
+    ...f1.decisions[3], decision_id: 'dec_05', choice: 'assign_top', reason: 'Ben is available for the pending clear',
+    commit_result: 'assigned', depends_on: { ...f1.decisions[3].depends_on, staff_rev: 5 },
+  }
+  const task = {
+    ...f1.tasks[0], task_id: 'tsk_02', candidate_id: 'cnd_01', incident_id: 'inc_01', decision_id: 'dec_05',
+    assignee_staff_id: 'stf_ben', table_id: 'tbl_01', status: 'assigned' as const, reason: assignment.reason,
+    evidence_ids: ['evd_0000000000000001'], verification: f1.candidates[0].verification,
+  }
+  state = {
+    ...state, revision: 22, stamps: { ...state.stamps, staff_rev: 6, candidate_rev: 4 },
+    decisions: [...f1.decisions, assignment],
+    staff: state.staff.map(member => member.staff_id === 'stf_ben'
+      ? { ...member, committed_task_id: 'tsk_02', eligible_for_new_task: false } : member),
+    candidates: f1.candidates.map(candidate => candidate.candidate_id === 'cnd_01'
+      ? { ...candidate, status: 'dispatched', task_id: 'tsk_02' } : candidate),
+    tables: f1.tables.map(table => table.table_id === 'tbl_01'
+      ? { ...table, open_candidate_ids: [], open_task_ids: ['tsk_02'] } : table),
+    tasks: [...f1.tasks, task],
+  }
+  await expect(staff.getByRole('article')).toHaveCount(2)
+  const t1 = staff.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Clear table · T1' }) })
+  await expect(t1.getByText(/Assigned to Ben/)).toBeVisible()
+  await expect(t1.getByRole('button', { name: 'Acknowledge' })).toBeEnabled()
+  await expect(t2.getByText(/Assigned to Aisha/)).toBeVisible()
+  await expect(t2.getByRole('button', { name: 'Report clearing done' })).toBeEnabled()
+  expect(posts).toHaveLength(1)
+})
+
+test('owner summary renders supplied window, limits, and constraint evidence', async ({ page }) => {
+  let state = f1
+  const posts = await connect(page, () => state)
+  const owner = page.getByRole('region', { name: 'Owner summary' })
+  await expect(owner.getByText('Summary unavailable')).toBeVisible()
+
+  state = { ...f1, revision: 21, owner_summary: {
+    status: 'available', window: { from_video_s: 30, to_video_s: 75 },
+    coverage: { source_kind: 'fixture_script', usable_cases: 1, unknown_duration_s: 15 },
+    constraints: [
+      { kind: 'reset_delay', evidence_ids: ['evd_0000000000000002'] },
+      { kind: 'table_mix_mismatch', evidence_ids: ['evd_0000000000000004'] },
+    ],
+    next_action: 'Review clearing handoffs before changing the table mix.',
+  } }
+  await expect(owner.getByText('Review clearing handoffs before changing the table mix.')).toBeVisible()
+  await expect(owner.getByText('Source time 30–75 s')).toBeVisible()
+  await owner.getByText('Observation coverage').click()
+  await expect(owner.getByText(/"usable_cases": 1,/)).toBeVisible()
+  await expect(owner.getByText(/"unknown_duration_s": 15/)).toBeVisible()
+  await expect(owner.getByText('reset delay · Evidence evd_0000000000000002')).toBeVisible()
+  await expect(owner.getByText('table mix mismatch · Evidence evd_0000000000000004')).toBeVisible()
+
+  state = { ...f1, revision: 22, owner_summary: {
+    status: 'insufficient_evidence', window: { from_video_s: 0, to_video_s: 30 },
+    coverage: { source_kind: 'fixture_script', usable_cases: 0, unknown_duration_s: 30 }, constraints: [],
+  } }
+  await expect(owner.getByText('Insufficient evidence')).toBeVisible()
+  await expect(owner.getByText('Source time 0–30 s')).toBeVisible()
+  await expect(owner.getByText(/Review clearing handoffs|reset delay|table mix mismatch/)).toHaveCount(0)
+  expect(posts).toEqual([])
+})

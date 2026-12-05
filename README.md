@@ -24,6 +24,8 @@ The integration contract is a proposal pending team sign-off.
 
 ## Run Part B locally
 
+Use the [demo run sheet](docs/part-b-demo-run-sheet.md) for the walkthrough and rehearsal checks.
+
 Use Node.js 24 and Git LFS. If the clips appear as small pointer files, run `git lfs pull` first.
 
 ```sh

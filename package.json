@@ -7,7 +7,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --test tests/state.test.mjs",
     "test:browser": "playwright test",
-    "test:contract": "FLOORMIND_TEST_CONTRACT=1 playwright test contract-http.spec.ts"
+    "test:contract": "FLOORMIND_TEST_CONTRACT=1 playwright test contract-http.spec.ts operator-fixtures.spec.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",
