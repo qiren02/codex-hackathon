@@ -5,6 +5,7 @@ import { contextualOperations } from './context.mjs';
 import { contextWorld } from './fixture/context-world.mjs';
 import { createFixture } from './fixture/service.mjs';
 import { scriptedModel } from './runtime.mjs';
+import { createPartCWorker } from './operations.mjs';
 import { OperationsWorker } from './worker.mjs';
 
 async function setup({alternativeReady = false, choose, onRanked} = {}) {
@@ -148,4 +149,95 @@ test('release and verification reconsider assignment while keeping the current o
   assert.equal(accepted[1].state.ranking.decision_id, rankingId);
   await run();
   assert.equal(accepted.length, 2);
+});
+
+test('a clearing proposal lost before commit retries on the next poll with the persisted decision', async () => {
+  const fixture = createFixture();
+  const attempts = [];
+  const client = new StateClient('http://fixture.local', {
+    fetchImpl(url, init) {
+      if (url.pathname === '/actions') {
+        attempts.push(JSON.parse(init.body));
+        if (attempts.length === 1) throw new Error('Clearing action connection dropped');
+      }
+      return fixture.fetch(url, init);
+    },
+  });
+  const scenario = await contextWorld(client);
+  const model = scriptedModel(() => assert.fail('One pending candidate needs no inference'));
+  const worker = createPartCWorker({client, model});
+  await scenario.markClearing('tbl_01');
+  await worker.poll();
+  await assert.rejects(worker.idle(), /connection dropped/);
+  const before = await client.state();
+  const history = await client.history(before.session_id);
+  assert.equal(history.at(-1).type, 'decision_recorded');
+  assert.equal(before.candidates.length, 0);
+
+  await worker.poll();
+  await worker.idle();
+  const after = await client.state();
+  assert.equal(after.candidates.length, 1);
+  assert.equal(after.candidates[0].table_id, 'tbl_01');
+  assert.equal(after.candidates[0].decision_id, before.decisions[0].decision_id);
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+  assert.equal(after.decisions.filter(decision => decision.kind === 'hold').length, 1);
+});
+
+test('a failed assignment after a published ranking retries even when the ranking is unchanged', async () => {
+  const fixture = createFixture();
+  const attempts = [];
+  const client = new StateClient('http://fixture.local', {
+    fetchImpl(url, init) {
+      if (url.pathname.endsWith('/assign')) {
+        attempts.push(JSON.parse(init.body));
+        if (attempts.length === 1) throw new Error('Assignment connection dropped');
+      }
+      return fixture.fetch(url, init);
+    },
+  });
+  const scenario = await contextWorld(client);
+  const model = scriptedModel(() => assert.fail('One pending candidate needs no inference'));
+  const worker = createPartCWorker({client, model});
+  await scenario.inputs.write('/dispatch/hold', {hold: false});
+  await worker.poll();
+  await worker.idle();
+  await scenario.markClearing('tbl_01');
+  await worker.poll();
+  await assert.rejects(worker.idle(), /assignment connection dropped/i);
+  const before = await client.state();
+  assert.equal(before.ranking.status, 'current');
+  assert.equal(before.tasks.length, 0);
+
+  await worker.poll();
+  await worker.idle();
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+  const events = await client.history(before.session_id);
+  assert.deepEqual(events.at(-1).payload.reasons, ['verification_required']);
+});
+
+test('a failed contextual proposal has two retry attempts before waiting for new input', async () => {
+  const fixture = createFixture();
+  let attempts = 0;
+  const client = new StateClient('http://fixture.local', {
+    fetchImpl(url, init) {
+      if (url.pathname === '/actions') {
+        attempts++;
+        throw new Error('Clearing action connection unavailable');
+      }
+      return fixture.fetch(url, init);
+    },
+  });
+  const scenario = await contextWorld(client);
+  const model = scriptedModel(() => assert.fail('One pending candidate needs no inference'));
+  const worker = createPartCWorker({client, model});
+  await scenario.markClearing('tbl_01');
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await worker.poll();
+    await assert.rejects(worker.idle(), /connection unavailable/);
+    assert.equal(attempts, attempt);
+  }
+  await worker.poll();
+  await worker.idle();
+  assert.equal(attempts, 3);
 });

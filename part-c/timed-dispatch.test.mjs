@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { StateClient } from './client.mjs';
+import { createPartCWorker } from './operations.mjs';
 import { fixtureInputs, world } from './fixture/inputs.mjs';
 import { createFixture } from './fixture/service.mjs';
 import { staffRows } from './fixture/surface.mjs';
@@ -32,7 +33,7 @@ async function setup({ intercept, available = true, hold = false } = {}) {
     onEvent,
     onTimedDecision: timedDispatch({ client, clock }),
   });
-  return { client, inputs, cue, worker, advance: ms => { now += ms; } };
+  return { client, inputs, cue, worker, clock, advance: ms => { now += ms; } };
 }
 
 async function run(worker) {
@@ -156,6 +157,9 @@ test('Part A holds a timed check when dispatch is held or no eligible server is 
     await run(worker());
     const state = await client.state();
     assert.equal(state.decisions[0].commit_result, 'dispatch_held');
+    assert.equal(state.candidates.length, 1);
+    assert.equal(state.candidates[0].status, 'pending');
+    assert.equal(state.candidates[0].hold_reason, 'dispatch_held');
     assert.equal(staffRows(state).length, 0);
   });
   await t.test('server unavailable', async () => {
@@ -336,5 +340,51 @@ test('a timed check commits while a contextual inference is still in flight', { 
   } finally {
     contextualResponse.resolve({ choice: 'rank_pending' });
     await active.idle();
+  }
+});
+
+test('an old cue frame skips inference even when its table has been refreshed', async () => {
+  const {client, inputs, worker} = await setup();
+  await inputs.observe(timed.table_id, 21, 'occupied', 'unknown');
+  await run(worker({choose() { assert.fail('The cue proof has aged out'); }}));
+  const state = await client.state();
+  assert.equal(state.tables[0].stale, false);
+  assert.equal(state.decisions[0].status, 'invalid');
+  assert.equal(state.decisions[0].model_output.started_at, null);
+  assert.equal(state.candidates.length, 0);
+});
+
+test('newly available staff or a released hold dispatches the original timed candidate', async t => {
+  for (const hold of [false, true]) {
+    await t.test(hold ? 'hold released' : 'staff became available', async () => {
+      const {client, inputs, cue, clock} = await setup({available: hold, hold});
+      const modelInputs = [];
+      const model = scriptedModel(input => {
+        modelInputs.push(input.kind);
+        return readiness;
+      });
+      const worker = createPartCWorker({client, model, clock});
+      await run(worker);
+      const before = await client.state();
+      const [candidate] = before.candidates;
+      const decision = before.decisions.find(item => item.kind === 'timed_check');
+      assert.equal(candidate.status, 'pending');
+      assert.equal(before.tasks.length, 0);
+
+      if (hold) await inputs.write('/dispatch/hold', {hold: false});
+      else await inputs.write(`/staff/${staff.aisha.staff_id}/availability`, {available: true});
+      await run(worker);
+      const after = await client.state();
+      const [task] = after.tasks;
+      assert.equal(after.tasks.length, 1);
+      assert.equal(task.task_type, 'readiness_check');
+      assert.equal(task.candidate_id, candidate.candidate_id);
+      assert.equal(task.decision_id, decision.decision_id);
+      assert.equal(task.incident_id, cue.incident_id);
+      assert.equal(task.table_id, timed.table_id);
+      assert.equal(task.assignee_staff_id, staff.aisha.staff_id);
+      assert.deepEqual(modelInputs, ['timed_check']);
+      assert.equal(after.decisions.find(item => item.decision_id === decision.decision_id).commit_result, 'assigned');
+    });
   }
 });

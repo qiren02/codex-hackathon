@@ -26,19 +26,12 @@ async function settle(worker) {
   }
 }
 
-async function timedCase(client, name, options = {}) {
-  const modelInputs = [];
-  const fixtureModel = rehearsalModel();
-  const model = {
-    source: fixtureModel.source,
-    async choose(input) {
-      modelInputs.push(input);
-      return fixtureModel.choose(input);
-    },
-  };
-  const worker = createPartCWorker({client, model});
-  const worldRun = await startTimedWorld(client, `T1 fixture · ${name}`,
-    {available: options.available ?? true, resetUnderway: options.resetUnderway ?? false});
+async function timedCase(client, {worker, inferenceInputs}, name, options = {}) {
+  const worldRun = options.run ?? await startTimedWorld(client, `T1 fixture · ${name}`);
+  const inputCount = inferenceInputs.length;
+  const afterCursor = options.run
+    ? (await readHistory(client, options.run.sessionId)).at(-1)?.cursor ?? 0
+    : 0;
   let rejectedCue;
   try {
     await worldRun.cue(options.cueFields ?? {});
@@ -48,7 +41,7 @@ async function timedCase(client, name, options = {}) {
   }
   await settle(worker);
   let state = await client.state();
-  let events = await readHistory(client, state.session_id);
+  let events = (await readHistory(client, state.session_id)).filter(event => event.cursor > afterCursor);
   let staffReport;
   let physicalOutcome;
   if (options.completeStaff) {
@@ -63,11 +56,13 @@ async function timedCase(client, name, options = {}) {
     await worldRun.ready();
     await settle(worker);
     state = await client.state();
-    events = await readHistory(client, state.session_id);
+    events = (await readHistory(client, state.session_id)).filter(event => event.cursor > afterCursor);
     physicalOutcome = state.tasks.find(item => item.task_id === task.task_id)?.physical_outcome;
   }
-  const decision = state.decisions.find(item => item.kind === 'timed_check');
-  const assignments = state.tasks.filter(item => item.task_type === 'readiness_check').length;
+  const incidentId = events.find(event => event.type === 'likely_departure')?.payload.incident_id;
+  const decision = state.decisions.find(item => item.kind === 'timed_check' && item.incident_id === incidentId);
+  const assignments = state.tasks.filter(item => item.task_type === 'readiness_check' && item.incident_id === incidentId).length;
+  const modelInputs = inferenceInputs.slice(inputCount).filter(input => input.kind === 'timed_check');
   const observed = {
     raw_choice: decision?.model_output?.raw_choice ?? null,
     assignments,
@@ -78,6 +73,7 @@ async function timedCase(client, name, options = {}) {
     model_inputs_include_labels: modelInputs.some(input => 'evaluation_label' in input || 'expected' in input),
     staff_report: staffReport ?? null,
     physical_outcome: physicalOutcome ?? null,
+    ...(options.run ? {clearing_task: options.run.clearingTask} : {}),
   };
   const measured = timedMeasurement(state, events);
   const expected = scoreCase(name, observed);
@@ -121,7 +117,8 @@ async function rankForScenario(client, worker, alternativeReady) {
   return {scenario, state, baselineFirstTable: baselineFirst?.table_id ?? null, firstTable: first?.table_id ?? null};
 }
 
-async function integratedRanking(client, worker) {
+async function integratedRanking(client, rehearsal) {
+  const {worker} = rehearsal;
   const {scenario, state: beforeRelease, baselineFirstTable, firstTable} = await rankForScenario(client, worker, false);
   await scenario.release();
   await settle(worker);
@@ -145,6 +142,16 @@ async function integratedRanking(client, worker) {
   await scenario.inputs.write(`/tasks/${firstTask.task_id}/ack`, {staff_id: firstAssignee});
   await settle(worker);
   const afterAcknowledge = await client.state();
+  const clearingTask = afterAcknowledge.tasks.find(item => item.task_id === firstTask.task_id);
+  const clearingTable = afterAcknowledge.tables.find(item => item.table_id === clearingTask?.table_id);
+  if (clearingTask?.status !== 'acknowledged' || clearingTable?.operational_status !== 'clearing_underway') {
+    throw new Error('Reset-underway fixture requires acknowledged clearing work.');
+  }
+  const reset = await timedCase(client, rehearsal, 'reset_underway', {run: {
+    sessionId: afterAcknowledge.session_id,
+    clearingTask,
+    cue: () => scenario.inputs.cue(clearingTask.table_id, afterAcknowledge.video_time_s),
+  }});
   const beforeBen = afterAcknowledge.tasks.length;
   const noEligibleCandidate = afterAcknowledge.candidates.find(item => item.table_id === 'tbl_01' && item.status === 'pending');
   const noEligibleStaff = afterAcknowledge.staff.filter(person => person.eligible_for_new_task).length;
@@ -182,6 +189,7 @@ async function integratedRanking(client, worker) {
   return {
     first_table: firstTable,
     baseline_first_table: baselineFirstTable,
+    reset,
     tasks_before_verification: tasksBeforeVerification,
     verification_gate: verificationGate,
     no_eligible_server: noEligibleServer,
@@ -199,12 +207,13 @@ async function integratedRanking(client, worker) {
   };
 }
 
-export async function rehearseIntegratedDemo({client, model = rehearsalModel()} = {}) {
+export async function rehearseIntegratedDemo({client} = {}) {
   if (!client) throw new TypeError('rehearseIntegratedDemo requires a Part C StateClient.');
   // A counted wrapper lets the report distinguish pre-inference gates from model decisions.
   const inferenceInputs = [];
+  const model = rehearsalModel();
   const countedModel = {
-    source: model.source ?? 'injected_model',
+    source: model.source,
     async choose(input) {
       inferenceInputs.push(input);
       return model.choose(input);
@@ -212,15 +221,16 @@ export async function rehearseIntegratedDemo({client, model = rehearsalModel()} 
   };
   const worker = createPartCWorker({client, model: countedModel});
 
-  const supported = await timedCase(client, 'supported_departure', {completeStaff: true});
-  const briefAbsence = await timedCase(client, 'brief_absence', {
+  const rehearsal = {worker, inferenceInputs};
+  const supported = await timedCase(client, rehearsal, 'supported_departure', {completeStaff: true});
+  const briefAbsence = await timedCase(client, rehearsal, 'brief_absence', {
     cueFields: {confidence: world.timed.brief_absence.confidence},
   });
-  const reset = await timedCase(client, 'reset_underway', {resetUnderway: true});
-  const blocked = await timedCase(client, 'insufficient_visibility', {
+  const blocked = await timedCase(client, rehearsal, 'insufficient_visibility', {
     cueFields: world.timed.blocked_view,
   });
-  const f1 = await integratedRanking(client, worker);
+  const f1 = await integratedRanking(client, rehearsal);
+  const {reset} = f1;
 
   const f1bScenario = await rankForScenario(client, worker, true);
   const f1b = {baseline_first_table: f1bScenario.baselineFirstTable, first_table: f1bScenario.firstTable,
@@ -266,7 +276,7 @@ export async function rehearseIntegratedDemo({client, model = rehearsalModel()} 
     revision: null,
     run_command: 'node part-c/fixture/rehearsal.mjs',
     mode: 'fixture',
-    model_mode: model.source === 'scripted_fixture' ? 'scripted_model_response' : 'injected_model',
+    model_mode: 'scripted_model_response',
     fixture_input_source: 'part-c/fixture/world.json',
     expected_labels_in_runtime_input: false,
     timed: [supported, briefAbsence, reset, blocked],

@@ -1,12 +1,11 @@
 import { fixtureInputs, world } from './inputs.mjs';
 
-export async function startTimedWorld(client, label, {available = true, resetUnderway = false} = {}) {
+export async function startTimedWorld(client, label, {available = true} = {}) {
   const inputs = fixtureInputs(client);
   const {table_id: tableId, start, cue, ready} = world.timed;
   await inputs.start(label);
   await inputs.staff(world.staff.aisha, available);
-  if (resetUnderway) await inputs.observe(tableId, start.time, 'vacant', 'needs_clearing');
-  else await inputs.observe(tableId, start.time, start.occupancy, start.readiness);
+  await inputs.observe(tableId, start.time, start.occupancy, start.readiness);
   return {
     inputs,
     cue: fields => inputs.cue(tableId, cue.time, fields),

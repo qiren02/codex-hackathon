@@ -101,7 +101,8 @@ async function proposeClearing(client, state, table, clock) {
   const decision_id = logicalId('dec', ...key);
   const reason = `${table.label ?? table.table_id} is vacant and needs clearing.`;
   const evidence_ids = [table.evidence_id];
-  const recorded = await client.write('/decisions', {
+  const accepted = state.decisions.find(decision => decision.decision_id === decision_id);
+  const recorded = accepted ?? await client.write('/decisions', {
     session_id: state.session_id,
     command_id: logicalId('cmd', 'decision', ...key),
     decision_id,
@@ -115,7 +116,7 @@ async function proposeClearing(client, state, table, clock) {
     decided_at: new Date(clock()).toISOString(),
     model_output: null,
   });
-  if (recorded.recorded !== true) return;
+  if (accepted ? accepted.status !== 'ok' : recorded.recorded !== true) return;
   try {
     await client.write('/actions', {
       session_id: state.session_id,
@@ -124,10 +125,10 @@ async function proposeClearing(client, state, table, clock) {
       decision_id,
       task_type: 'clear_table',
       table_id: table.table_id,
-      reason,
-      evidence_ids,
+      reason: accepted?.reason ?? reason,
+      evidence_ids: accepted?.evidence_ids ?? evidence_ids,
       expected_outcome: {readiness: 'ready'},
-      depends_on,
+      depends_on: accepted?.depends_on ?? depends_on,
     });
   } catch (error) {
     if (error.status !== 422 || !Array.isArray(error.body?.reasons)) throw error;
@@ -265,48 +266,71 @@ function isWrongSession(error) {
 export function contextualOperations({client, model, clock = Date.now, onRanked}) {
   let session;
 
+  async function reconsider(work, pending) {
+    const {event, notify} = pending;
+    let state = await client.state();
+    if (state.session_id !== work.id) return;
+
+    for (const target of clearingTables(state)) {
+      const table = clearingTables(state).find(item => item.table_id === target.table_id);
+      if (!table) continue;
+      await proposeClearing(client, state, table, clock);
+      state = await client.state();
+      if (state.session_id !== work.id || work.signal.aborted) return;
+    }
+
+    const input = rankInput(state);
+    const hasQueue = input.facts.candidates.length > 0 || state.ranking != null;
+    let published = false;
+    if (hasQueue && completeDependencies(state, input.dependsOn) && work.lastKey !== input.key) {
+      const decision = state.decisions.find(item => item.decision_id === logicalId('dec', 'ranking', input.key));
+      if (!decision) {
+        const result = await publishRanking({client, model, clock, state, input, sessionSignal: work.signal});
+        published = result.published;
+        if (result.changed) work.pending ??= {event};
+      } else {
+        published = state.ranking?.status === 'current' && state.ranking.decision_id === decision.decision_id;
+      }
+      work.lastKey = input.key;
+    }
+
+    if ((published || notify) && onRanked && !work.signal.aborted) {
+      const accepted = await client.state();
+      if (accepted.session_id !== work.id) return;
+      pending.notify ??= event;
+      await onRanked({state: accepted, event: pending.notify});
+      const after = await client.state();
+      if (after.session_id !== work.id) return;
+      if (rankInput(after).key !== rankInput(accepted).key) work.pending ??= {event};
+    }
+  }
+
   async function drain(work) {
     while (work.pending && !work.signal.aborted) {
-      const {event, notify} = work.pending;
+      const pending = work.pending;
       work.pending = undefined;
-      let state = await client.state();
-      if (state.session_id !== work.id) return;
-
-      for (const target of clearingTables(state)) {
-        const table = clearingTables(state).find(item => item.table_id === target.table_id);
-        if (!table) continue;
-        await proposeClearing(client, state, table, clock);
-        state = await client.state();
-        if (state.session_id !== work.id || work.signal.aborted) return;
-      }
-
-      const input = rankInput(state);
-      const hasQueue = input.facts.candidates.length > 0 || state.ranking != null;
-      let published = false;
-      if (hasQueue && completeDependencies(state, input.dependsOn) && work.lastKey !== input.key) {
-        const decision = state.decisions.find(item => item.decision_id === logicalId('dec', 'ranking', input.key));
-        if (!decision) {
-          const result = await publishRanking({client, model, clock, state, input, sessionSignal: work.signal});
-          published = result.published;
-          if (result.changed) work.pending ??= {event};
-        } else {
-          published = state.ranking?.status === 'current' && state.ranking.decision_id === decision.decision_id;
+      try {
+        await reconsider(work, pending);
+      } catch (error) {
+        if (work.signal.aborted || isWrongSession(error)) return;
+        const retryable = error.status == null || error.status === 429 || error.status >= 500;
+        if (retryable && (pending.retries ?? 0) < 2) {
+          work.pending = {...(work.pending ?? pending), notify: work.pending?.notify ?? pending.notify,
+            retries: (pending.retries ?? 0) + 1};
         }
-        work.lastKey = input.key;
-      }
-
-      if ((published || notify) && onRanked && !work.signal.aborted) {
-        const accepted = await client.state();
-        if (accepted.session_id !== work.id) return;
-        await onRanked({state: accepted, event: notify ?? event});
-        const after = await client.state();
-        if (after.session_id !== work.id) return;
-        if (rankInput(after).key !== rankInput(accepted).key) work.pending ??= {event};
+        throw error;
       }
     }
   }
 
-  return ({event, signal}) => {
+  function start(work) {
+    if (!work?.pending || work.running || work.signal.aborted) return;
+    work.running = Promise.resolve().then(() => drain(work))
+      .finally(() => { work.running = undefined; });
+    return work.running;
+  }
+
+  function onEvent({event, signal}) {
     const notify = event.type === 'candidate_verification_recorded' ||
       (event.type === 'dispatch_hold_changed' && event.payload.hold === false);
     if (!notify && !rankEvents.has(event.type)) return;
@@ -322,12 +346,11 @@ export function contextualOperations({client, model, clock = Date.now, onRanked}
     }
 
     const work = session;
-    if (event.cursor <= work.cursor || work.signal.aborted) return work.running;
+    if (event.cursor <= work.cursor || work.signal.aborted) return;
     work.cursor = event.cursor;
     work.pending = {event, notify: notify ? event : work.pending?.notify};
-    work.running ??= Promise.resolve().then(() => drain(work))
-      .catch(error => { if (!isWrongSession(error)) throw error; })
-      .finally(() => { work.running = undefined; });
-    return work.running;
-  };
+    return start(work);
+  }
+
+  return Object.assign(onEvent, {retry: () => start(session)});
 }

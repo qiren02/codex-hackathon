@@ -59,10 +59,14 @@ test('staff report completes and frees the readiness check while later evidence 
   worker.stop();
 });
 
-test('terminal feed marks a reported readiness check unresolved when no qualifying evidence arrives', async () => {
+test('terminal feed blocks physical resolution even with an unprocessed ready frame', async () => {
   const {client, inputs, worker, task} = await setup();
   await reportDone(client, task);
-  await inputs.write('/observations', {kind: 'heartbeat', playback: 'ended', video_time_s: 6});
+  await inputs.observe(task.table_id, 10, 'vacant', 'ready');
+  const proof = (await client.state()).tables.find(table => table.table_id === task.table_id).evidence_id;
+  await inputs.write('/observations', {kind: 'heartbeat', playback: 'ended', video_time_s: 11});
+  await assert.rejects(inputs.write(`/tasks/${task.task_id}/resolve`, {evidence_id: proof}),
+    error => error.body?.reasons.includes('evidence_not_current'));
   await worker.poll();
   await worker.idle();
   const state = await client.state();

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFixture } from './service.mjs';
+import { createPartCWorker } from '../operations.mjs';
+import { scriptedModel } from '../runtime.mjs';
 
 test('authoritative fixture rejects old-session writes and replays original command result', async () => {
   const fixture = createFixture();
@@ -47,4 +49,40 @@ test('atomic readiness assignment reserves one server across two concurrent inci
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
   assert.deepEqual(results.find(result => result.status === 'rejected').reason.body.reasons, ['staff_busy']);
   assert.equal((await client.state()).tasks.length, 1);
+});
+
+test('EOF invalidates table facts, open departure cues, and pending work', async () => {
+  const fixture = createFixture();
+  const client = new StateClient('http://fixture.local', {fetchImpl: fixture.fetch});
+  const inputs = fixtureInputs(client);
+  await inputs.start('Terminal feed', true);
+  await inputs.observe('tbl_01', 0, 'occupied', 'unknown');
+  await inputs.observe('tbl_02', 0, 'vacant', 'needs_clearing');
+  await inputs.cue('tbl_01', 5);
+  const model = scriptedModel(({kind, options}) => ({
+    choice: kind === 'timed_check' ? 'check_readiness' : options[0],
+    reason: 'Fixture decision',
+  }));
+  const worker = createPartCWorker({client, model});
+  for (let i = 0; i < 2; i++) {
+    await worker.poll();
+    await worker.idle();
+  }
+  assert.equal((await client.state()).candidates.filter(item => item.status === 'pending').length, 2);
+  await inputs.write('/observations', {kind: 'heartbeat', playback: 'ended', video_time_s: 6});
+  const ended = await client.state();
+  assert.equal(ended.feed.status, 'ended');
+  assert.ok(ended.tables.every(table =>
+    table.occupancy === 'unknown' && table.readiness === 'unknown' && table.reason === 'feed_ended' && table.stale));
+  assert.deepEqual(ended.tables.map(table => table.table_rev), [2, 2, 0, 0]);
+  assert.equal(ended.incidents[0].status, 'invalidated');
+  assert.equal(ended.incidents[0].invalidation_reason, 'feed_ended');
+  assert.ok(ended.candidates.every(item => item.status === 'cancelled' && item.hold_reason === 'feed_ended'));
+  assert.equal(ended.ranking.status, 'stale');
+
+  await assert.rejects(inputs.observe('tbl_01', 7, 'vacant', 'ready'), error =>
+    error.body?.reasons.includes('feed_ended'));
+  await assert.rejects(inputs.write('/observations', {kind: 'heartbeat', playback: 'playing', video_time_s: 7}),
+    error => error.body?.reasons.includes('feed_ended'));
+  assert.equal((await client.state()).feed.status, 'ended');
 });

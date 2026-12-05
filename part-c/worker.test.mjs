@@ -50,6 +50,7 @@ function timedFixture({ sessionId = 'ses_fixture_1', clock = () => wallTime, ttl
       return structuredClone({
         session_id: sessionId,
         mode: 'fixture',
+        video_time_s: cue.video_time_s,
         tables,
         incidents: [incident],
         decisions,

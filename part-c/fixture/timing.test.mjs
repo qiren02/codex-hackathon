@@ -8,7 +8,8 @@ test('three-second delivery uses the matching browser render, independently of a
     task_id: 'task', task_type: 'readiness_check', incident_id: 'cue', assigned_at: iso(400),
   }]};
   const events = [{
-    type: 'likely_departure', committed_at: iso(0), payload: {incident_id: 'cue', expires_at: iso(20_000)},
+    type: 'likely_departure', committed_at: iso(300),
+    payload: {incident_id: 'cue', cue_started_at: iso(0), expires_at: iso(20_300)},
   }];
   const render = {task_id: 'task', mode: 'fixture_browser', incident_id: 'cue'};
   const unmatched = timedMeasurement(state, events, [
@@ -20,6 +21,10 @@ test('three-second delivery uses the matching browser render, independently of a
   const matched = timedMeasurement(state, events, [
     {...render, session_id: 'active', at: iso(3_005)},
   ]);
+  assert.equal(matched.cue_started_at, iso(0));
+  assert.equal(matched.cue_committed_at, iso(300));
+  assert.equal(matched.cue_to_commit_ms, 400);
+  assert.equal(matched.cue_commit_to_assignment_ms, 100);
   assert.equal(matched.cue_to_render_ms, 3_005);
   assert.equal(matched.three_second_goal_met, false);
   assert.equal(matched.assigned_before_expiry, true);

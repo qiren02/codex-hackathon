@@ -134,17 +134,46 @@ export function createFixture({clock = Date.now} = {}) {
     return ok({result: 'assigned', candidate_id: candidate.candidate_id, task_id: task.task_id, committed_at: task.assigned_at});
   }
 
+  function endFeed() {
+    for (const table of state.tables) {
+      const changed = table.occupancy !== 'unknown' || table.readiness !== 'unknown';
+      Object.assign(table, {occupancy: 'unknown', readiness: 'unknown', occupant_count: null,
+        stale: true, reason: 'feed_ended'});
+      if (changed) {
+        table.table_rev++;
+        table.state_since_video_s = state.video_time_s;
+        emit('table_state_changed', table, 'system');
+      }
+    }
+    relevantChange();
+    for (const incident of state.incidents.filter(item => item.status === 'open')) {
+      incident.status = 'invalidated';
+      incident.invalidation_reason = 'feed_ended';
+      emit('likely_departure_invalidated', incident, 'system');
+    }
+    for (const candidate of state.candidates.filter(item => item.status === 'pending')) {
+      candidate.status = 'cancelled';
+      candidate.hold_reason = 'feed_ended';
+      relevantChange('candidate_rev');
+      emit('candidate_cancelled', candidate, 'system');
+    }
+  }
+
   function observe(body) {
     const {kind, observation_id, table_id, evidence_id, video_time_s} = body;
     if (observation_id && observations.has(observation_id)) return observations.get(observation_id);
     if (!Number.isFinite(video_time_s) || video_time_s < state.video_time_s) return rejected('late_observation');
     const nextTime = video_time_s;
+    if (state.feed.status === 'ended') {
+      return kind === 'heartbeat' && body.playback === 'ended' ? ok() : rejected('feed_ended');
+    }
     if (kind === 'heartbeat') {
       state.video_time_s = nextTime;
       const status = body.playback ?? 'playing';
       if (state.feed.status !== status) {
         state.feed.status = status;
         emit('feed_status_changed', {status});
+        if (status === 'ended') endFeed();
       }
       return ok();
     }
@@ -341,7 +370,7 @@ export function createFixture({clock = Date.now} = {}) {
       const candidate = {...body, candidate_id: `cnd_${state.candidates.length + 1}`, status: 'pending', task_id: null,
         hold_reason: body.task_type === 'clear_table' ? 'verification_required'
           : state.dispatch_hold.hold ? 'dispatch_held' : 'no_eligible_staff', verification: null};
-      if (body.assignee_staff_id) {
+      if (body.assignee_staff_id && !state.dispatch_hold.hold) {
         const assignment = assign(candidate, body.assignee_staff_id, decision, body.depends_on);
         if (assignment[0] === 200) state.candidates.push(candidate);
         proposals.set(body.proposal_id, assignment);
@@ -349,7 +378,7 @@ export function createFixture({clock = Date.now} = {}) {
       }
       state.candidates.push(candidate);
       relevantChange('candidate_rev');
-      decision.commit_result = 'pending';
+      decision.commit_result = candidate.hold_reason === 'dispatch_held' ? 'dispatch_held' : 'pending';
       emit('candidate_proposed', candidate, 'agent');
       const response = ok({result: 'pending', task_id: null, candidate_id: candidate.candidate_id, hold_reason: candidate.hold_reason});
       proposals.set(body.proposal_id, response);

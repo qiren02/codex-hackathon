@@ -13,7 +13,12 @@ test('integrated rehearsal scores timed holds, paired ranking, reassignment, out
     ['supported_departure', 'check_readiness', 1],
     ['brief_absence', 'wait', 0],
   ]);
-  assert.equal(record.timed.find(item => item.name === 'reset_underway').observed.inference_requests, 0);
+  const reset = record.timed.find(item => item.name === 'reset_underway');
+  assert.equal(reset.observed.inference_requests, 0);
+  assert.deepEqual(reset.observed.gate_rejections, ['unsupported_cue']);
+  assert.equal(reset.observed.clearing_task.task_id, record.staff.first_task_after_reassignment.task_id);
+  assert.equal(reset.observed.clearing_task.status, 'acknowledged');
+  assert.equal(reset.observed.clearing_task.assignee_staff_id, 'stf_aisha');
   assert.equal(record.timed.find(item => item.name === 'insufficient_visibility').observed.inference_requests, 0);
   assert.ok(record.timed.every(item => !item.observed.model_inputs_include_labels));
   assert.ok(record.timed.every(item => item.timing.sample_count === 0 && item.timing.three_second_goal_met === null));
@@ -37,4 +42,3 @@ test('integrated rehearsal scores timed holds, paired ranking, reassignment, out
   assert.ok(record.evidence_gaps.includes('footage_triggered_delivery_unverified'));
   assert.ok(record.evidence_gaps.includes('paired_human_comparison_unverified'));
 });
-

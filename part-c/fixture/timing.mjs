@@ -13,20 +13,24 @@ export function timedMeasurement(state, events, renders = []) {
     && item.task_id === task.task_id && item.incident_id === incidentId
     && elapsed(task.assigned_at, item.at) != null)
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))[0];
-  const cueToRender = elapsed(cue.committed_at, render?.at);
+  const cueStartedAt = cue.payload.cue_started_at ?? null;
+  const cueToRender = elapsed(cueStartedAt, render?.at);
   return {
     session_id: state.session_id,
     incident_id: incidentId,
     task_id: task?.task_id ?? null,
     mode: 'fixture',
     model_source: decision?.model_output?.raw_response?.source ?? null,
-    cue_at: cue.committed_at,
+    cue_at: cueStartedAt,
+    cue_started_at: cueStartedAt,
+    cue_committed_at: cue.committed_at,
     model_start_at: decision?.model_output?.started_at ?? null,
     model_response_at: decision?.model_output?.responded_at ?? null,
     assigned_at: task?.assigned_at ?? null,
     assignment_expires_at: cue.payload.expires_at,
     first_actionable_render_at: render?.at ?? null,
-    cue_to_commit_ms: elapsed(cue.committed_at, task?.assigned_at),
+    cue_to_commit_ms: elapsed(cueStartedAt, task?.assigned_at),
+    cue_commit_to_assignment_ms: elapsed(cue.committed_at, task?.assigned_at),
     cue_to_render_ms: cueToRender,
     three_second_goal_met: cueToRender == null ? null : cueToRender <= 3000,
     assigned_before_expiry: task ? Date.parse(task.assigned_at) < Date.parse(cue.payload.expires_at) : null,
