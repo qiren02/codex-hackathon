@@ -1,6 +1,20 @@
 # FloorMind shared build contract
 
-**Status: proposed integration baseline. Parts A, B and C still need to sign off.**
+**Status: Part B approved the proposed baseline. Parts A and C are pending. Shared implementation sign-off remains open.**
+
+## Team sign-off
+
+- **Reviewed revision:** `0657d091a8ee5e34151154e971c3b5e22b801b5bc2da8242a88fd5e3cfd60a2e`
+- **Schema under review:** [Merged v0.8 draft at the reviewed revision](https://github.com/qiren02/codex-hackathon/blob/0657d091a8ee5e34151154e971c3b5e22b801b5bc2da8242a88fd5e3cfd60a2e/docs/05-shared-contract-draft.md)
+- **Shared fixture:** Path and contents pending team agreement.
+
+| Workstream | Owner | Status |
+|---|---|---|
+| A · Perception and shared state | Part A owner | Pending |
+| B · Spatial and staff | Nishynair | Approved for the reviewed revision |
+| C · Operations intelligence | Part C owner | Pending |
+
+Parts A and C can record approval of the reviewed revision in this table or in a linked GitHub review. If the schema or policy changes, record the new revision and renew the affected approvals before marking the contract approved for implementation.
 
 Use the [merged v0.8 draft](05-shared-contract-draft.md) for the exact payloads, commands, endpoints and examples. This document records the common implementation baseline and the decisions that still need approval. Keep payloads in one place. Once a decision is approved, update v0.8 and the decision status here together.
 
@@ -35,7 +49,7 @@ Source specs: [Part A](04-part-a-perception-spec.md), [Part B](semantic-twin-spe
 - **T1:** Run an actionable readiness check and a matched wait case with zero new actionable tasks. For qualifying footage, measure wall-clock physical onset to the first actionable staff control. The delivery target is about three seconds. Report fixture cue-to-delivery timing separately and leave real triggering and paired human comparisons unverified until measured. Apply the separate assignment deadline from v0.8.
 - **O1:** Show C's supplied coverage, constraints and recommendations with the evidence and limits. Keep business calculations upstream.
 
-## Sign-off required
+## Decisions to close before the team freeze
 
 1. **A + B + C:** Freeze one versioned contract and one shared JSON fixture. Confirm API paths, polling intervals, session reset and cursor recovery, physical IDs, per-task evidence requirements, and permission to use footage and share crops. Smoke-test the actual inference endpoint and confirm billing access and available credits. Agree on evaluation denominators and pass thresholds.
 2. **A + C:** Use v0.8's proposed stricter clearing gate until sign-off. Physical clearing requires a candidate-scoped supported verifier verdict. A neutral readiness check may use deterministic validation as specified. Confirm candidate ownership and retirement, decision invalidation, and whether candidate mutations trigger one coalesced C follow-up while routine C audit writes do not.
