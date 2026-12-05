@@ -187,7 +187,9 @@ test('Part A checks expiry and staff availability again inside the action write'
       await run(worker());
       const state = await client.state();
       assert.equal(state.decisions[0].status, 'ok');
-      assert.equal(state.decisions[0].commit_result, variant);
+      assert.equal(state.decisions[0].commit_result, variant === 'expired' ? 'expired' : 'pending');
+      const {events} = await client.events(state.session_id, 0);
+      assert.ok(events.some(event => event.type.endsWith('_rejected') && event.payload.reasons.includes(variant)));
       assert.equal(staffRows(state).length, 0);
     });
   }
@@ -285,12 +287,12 @@ test('competing timed proposals cannot create duplicate work or double-book a se
       const competingCue = await inputs.cue(tableId, 7);
       await run(worker());
       const state = await client.state();
-      assert.equal(state.candidates.length, 1);
+      assert.equal(state.candidates.length, tableId === timed.table_id ? 1 : 2);
       assert.equal(state.tasks.length, 1);
       assert.equal(state.tasks[0].incident_id, competingCue.incident_id);
       assert.equal(state.staff[0].committed_task_id, state.tasks[0].task_id);
       assert.equal(state.decisions.find(item => item.incident_id === cue.incident_id).commit_result,
-        tableId === timed.table_id ? 'duplicate_task' : 'staff_busy');
+        tableId === timed.table_id ? 'duplicate_task' : 'pending');
     });
   }
 });
@@ -387,4 +389,33 @@ test('newly available staff or a released hold dispatches the original timed can
       assert.equal(after.decisions.find(item => item.decision_id === decision.decision_id).commit_result, 'assigned');
     });
   }
+});
+
+test('a timed check survives losing its first assignee at commit', async () => {
+  const attempts = [];
+  const {client, inputs, clock} = await setup({
+    async intercept(url, init, forward) {
+      if (url.pathname === '/actions') {
+        attempts.push(JSON.parse(init.body));
+        if (attempts.length === 1) {
+          await inputs.write('/staff/' + staff.aisha.staff_id + '/availability', {available: false});
+        }
+      }
+      return forward(url, init);
+    },
+  });
+  await inputs.staff(staff.ben, true);
+  let calls = 0;
+  const worker = createPartCWorker({client, clock, model: {choose: async () => {
+    calls++;
+    return readiness;
+  }}});
+  await run(worker);
+  await run(worker);
+  const state = await client.state();
+  assert.deepEqual(state.tasks.map(task => task.assignee_staff_id), [staff.ben.staff_id]);
+  assert.equal(state.candidates.length, 1);
+  assert.equal(calls, 1);
+  assert.notEqual(attempts[0].command_id, attempts[1].command_id);
+  assert.notEqual(attempts[0].proposal_id, attempts[1].proposal_id);
 });

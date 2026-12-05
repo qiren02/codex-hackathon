@@ -70,14 +70,9 @@ async function qualifyingEvidence(client, state, task, cache, reportedAt) {
   return laterThanTask(state.session_id, taskWithReportTime, proof, baselines) ? proof : null;
 }
 
-async function reconcile({ client, event, signal, reportTimes }) {
-  if (!relevantEvents.has(event.type) || signal?.aborted || !event.session_id) return;
-  if (event.type === 'task_reported_done' && event.payload?.task_id) {
-    const sourceTime = event.payload.reported?.video_time_s ?? event.video_time_s;
-    if (Number.isFinite(sourceTime)) reportTimes.set(event.payload.task_id, sourceTime);
-  }
+async function reconcile(client, {sessionId, signal, reportTimes}) {
   const state = await client.state();
-  if (signal?.aborted || state.session_id !== event.session_id) return;
+  if (signal?.aborted || state.session_id !== sessionId) return;
 
   const evidenceCache = new Map();
   for (const task of state.tasks) {
@@ -112,19 +107,41 @@ async function reconcile({ client, event, signal, reportTimes }) {
   }
 }
 
-export function physicalOutcomes({ client }) {
-  const reportTimes = new Map();
-  let currentSessionId;
-  let queued = Promise.resolve();
-  return input => {
-    const operation = queued.then(() => {
-      if (currentSessionId !== input.event?.session_id) {
-        currentSessionId = input.event?.session_id;
-        reportTimes.clear();
+export function physicalOutcomes({client}) {
+  let current;
+
+  function start(work) {
+    if (!work?.pending || work.running || work.signal?.aborted) return;
+    work.running = Promise.resolve().then(async () => {
+      work.pending = false;
+      try {
+        await reconcile(client, work);
+        work.retries = 0;
+      } catch (error) {
+        const retryable = error.status == null || error.status === 429 || error.status >= 500;
+        if (!work.signal?.aborted && retryable && work.retries < 2) {
+          work.retries++;
+          work.pending = true;
+        }
+        throw error;
       }
-      return reconcile({client, reportTimes, ...input});
-    });
-    queued = operation.catch(() => {});
-    return operation;
-  };
+    }).finally(() => { work.running = undefined; });
+    return work.running;
+  }
+
+  function onEvent({event, signal}) {
+    if (!relevantEvents.has(event.type) || signal?.aborted || !event.session_id) return;
+    if (current?.sessionId !== event.session_id) {
+      current = {sessionId: event.session_id, signal, reportTimes: new Map(), retries: 0};
+    }
+    if (event.type === 'task_reported_done' && event.payload?.task_id) {
+      const sourceTime = event.payload.reported?.video_time_s ?? event.video_time_s;
+      if (Number.isFinite(sourceTime)) current.reportTimes.set(event.payload.task_id, sourceTime);
+    }
+    current.pending = true;
+    current.retries = 0;
+    return start(current);
+  }
+
+  return Object.assign(onEvent, {retry: () => start(current)});
 }

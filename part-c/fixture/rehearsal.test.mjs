@@ -15,7 +15,11 @@ test('integrated rehearsal scores timed holds, paired ranking, reassignment, out
   ]);
   const reset = record.timed.find(item => item.name === 'reset_underway');
   assert.equal(reset.observed.inference_requests, 0);
-  assert.deepEqual(reset.observed.gate_rejections, ['unsupported_cue']);
+  assert.deepEqual(reset.observed.trigger_rejections, ['unsupported_cue']);
+  assert.deepEqual(reset.observed.gate_rejections, []);
+  assert.equal(record.timing.measured_delivery_runs, 0);
+  assert.equal(record.timing.timed_fixture_cases, 2);
+  assert.equal(record.timed[0].outcome_counts.wrong, null);
   assert.equal(reset.observed.clearing_task.task_id, record.staff.first_task_after_reassignment.task_id);
   assert.equal(reset.observed.clearing_task.status, 'acknowledged');
   assert.equal(reset.observed.clearing_task.assignee_staff_id, 'stf_aisha');

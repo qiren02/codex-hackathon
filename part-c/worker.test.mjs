@@ -317,3 +317,16 @@ test('a restart resumes an accepted check whose action was interrupted without a
   assert.equal(fixture.writes.length, 1);
   assert.deepEqual(actionIntents, [fixture.decisions[0].decision_id]);
 });
+
+test('an invalid timed response remains serializable and drops adapter diagnostics', async () => {
+  const {client, clock, decisions} = timedFixture();
+  const worker = new OperationsWorker({client, clock, model: {choose() {
+    return {choice: 1n, reason: 'Malformed choice', diagnostics: 'private diagnostic'};
+  }}});
+  await worker.poll();
+  await worker.idle();
+  const record = decisions[0];
+  assert.equal(record.status, 'invalid');
+  assert.equal(record.model_output.raw_choice, null);
+  assert.ok(!JSON.stringify(record).includes('private diagnostic'));
+});

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { createPartCWorker } from './operations.mjs';
 import { StateClient } from './client.mjs';
 import { fixtureInputs, world } from './fixture/inputs.mjs';
 import { createFixture } from './fixture/service.mjs';
@@ -8,9 +9,11 @@ import { timedDispatch } from './timed-dispatch.mjs';
 import { OperationsWorker } from './worker.mjs';
 import { physicalOutcomes } from './outcomes.mjs';
 
-async function setup() {
+async function setup(intercept) {
   const authority = createFixture();
-  const client = new StateClient('http://fixture.local', {fetchImpl: authority.fetch});
+  const client = new StateClient('http://fixture.local', {
+    fetchImpl: (url, init) => intercept ? intercept(url, init, authority.fetch) : authority.fetch(url, init),
+  });
   const inputs = fixtureInputs(client);
   await inputs.start('Physical outcome fixture');
   await inputs.staff(world.staff.aisha, true);
@@ -131,5 +134,53 @@ test('staff report on a clearing task stays separate from later physical resolut
   assert.equal(state.tasks[0].physical_outcome.status, 'resolved');
   assert.equal(state.tasks[0].physical_outcome.provenance, 'simulation');
   assert.equal(state.staff[0].committed_task_id, null);
+  worker.stop();
+});
+
+test('physical outcomes retry a terminal write on the next poll after the cursor advances', async () => {
+  const attempts = [];
+  const {client, inputs, worker, task} = await setup((url, init, forward) => {
+    if (url.pathname.endsWith('/unresolve')) {
+      attempts.push(JSON.parse(init.body).command_id);
+      if (attempts.length === 1) throw new Error('Write failed before commit');
+    }
+    return forward(url, init);
+  });
+  worker.stop();
+  const recovery = createPartCWorker({client, model: {choose() { assert.fail('Unexpected timed inference'); }}});
+  await recovery.poll();
+  await recovery.idle();
+  await inputs.write('/observations', {kind: 'heartbeat', playback: 'ended', video_time_s: 11});
+  await recovery.poll();
+  await recovery.idle();
+  await reportDone(client, task);
+  await recovery.poll();
+  await assert.rejects(recovery.idle(), /Write failed before commit/);
+  await recovery.poll();
+  await recovery.idle();
+  assert.equal((await client.state()).tasks[0].physical_outcome.status, 'unresolved');
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0], attempts[1]);
+  recovery.stop();
+});
+
+test('a refresh backlog uses one outcome snapshot for the batch', async () => {
+  const snapshot = {
+    session_id: 'refresh_batch', tasks: [], candidates: [], incidents: [],
+    dispatch_hold: {hold: true}, feed: {status: 'playing'},
+  };
+  let stateReads = 0;
+  const client = {
+    async state() { stateReads++; return snapshot; },
+    async events() {
+      return {events: Array.from({length: 100}, (_, index) => ({
+        session_id: snapshot.session_id, type: 'table_evidence_refreshed', cursor: index + 1,
+      }))};
+    },
+  };
+  const worker = createPartCWorker({client, model: {}});
+  await worker.poll();
+  await worker.idle();
+  assert.equal(stateReads, 2);
   worker.stop();
 });

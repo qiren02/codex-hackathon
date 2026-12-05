@@ -23,7 +23,7 @@ const dialogue = createInterface({input: process.stdin, output: process.stdout})
 try {
   const scenario = await startTimedWorld(client, 'T1 fixture · timed readiness');
   console.log(server.url);
-  await dialogue.question('Open the fixture page and make the Staff work panel visible. Press Enter to send the cue. ');
+  await dialogue.question('Open the fixture page, select Aisha, and make the Staff work panel visible. Press Enter to send the cue. ');
   await scenario.cue();
   await worker.poll();
   await worker.idle();

@@ -13,7 +13,7 @@ export function createPartCWorker({client, model, clock = Date.now}) {
     ...options,
     onTimedDecision: timedDispatch(options),
     onPoll(snapshot) {
-      return Promise.all([continueTimed(snapshot), onContextEvent.retry()]);
+      return Promise.all([continueTimed(snapshot), onContextEvent.retry(), onOutcomeEvent.retry()]);
     },
     onEvent(event) {
       return Promise.all([onContextEvent(event), onOutcomeEvent(event)]);

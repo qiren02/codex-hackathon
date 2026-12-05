@@ -1,4 +1,6 @@
 import { digest, logicalId } from './ids.mjs';
+import { auditModelResponse } from './runtime.mjs';
+import { canProposeTimed } from './timed-dispatch.mjs';
 
 const timedOptions = Object.freeze(['check_readiness', 'wait']);
 
@@ -13,15 +15,15 @@ function errorDetail(error) {
 function modelVerdict(response, error, expired) {
   if (expired) return { status: 'late', reason: 'The cue deadline elapsed before a usable model response.' };
   if (error?.code === 'invalid_output') {
-    return { status: 'invalid', reason: `Invalid model response: ${errorDetail(error)}` };
+    return { status: 'invalid', reason: 'The adapter reported an invalid model response.' };
   }
   if (error?.code === 'timeout' || error?.name === 'TimeoutError') {
-    return { status: 'failed', reason: `Model request timed out: ${errorDetail(error)}` };
+    return { status: 'failed', reason: 'The model request timed out.' };
   }
   if (error?.code === 'model_refused' || response?.refusal) {
-    return { status: 'failed', reason: `Model refused: ${response?.refusal ?? errorDetail(error)}` };
+    return { status: 'failed', reason: 'The model refused the request.' };
   }
-  if (error) return { status: 'failed', reason: `Model request failed: ${errorDetail(error)}` };
+  if (error) return { status: 'failed', reason: 'The model request failed.' };
   if (!timedOptions.includes(response?.choice) || typeof response?.reason !== 'string' || !response.reason.trim()) {
     return { status: 'invalid', reason: 'Invalid model response. Expected a listed choice and a reason.' };
   }
@@ -75,7 +77,9 @@ export class OperationsWorker {
   #setSession(id) {
     if (this.#stopped || this.#session?.id === id) return;
     this.#session?.controller.abort(new DOMException('The session changed.', 'AbortError'));
-    this.#session = id ? { id, cursor: 0, decisions: new Map(), controller: new AbortController() } : undefined;
+    this.#session = id ? {
+      id, cursor: 0, seenIncidents: new Set(), pendingDecisions: new Map(), controller: new AbortController(),
+    } : undefined;
   }
 
   async #poll() {
@@ -110,8 +114,8 @@ export class OperationsWorker {
 
     if (session.controller.signal.aborted) return;
 
-    for (const work of session.decisions.values()) {
-      if (work.decision && !work.finished && !work.saving) {
+    for (const work of session.pendingDecisions.values()) {
+      if (work.decision && !work.saving) {
         this.#track(() => this.#persistTimed(session, work));
       }
     }
@@ -143,10 +147,11 @@ export class OperationsWorker {
 
   #startTimed(session, state, event) {
     const incident = state.incidents.find(item => item.incident_id === event.payload.incident_id);
-    if (!incident || session.decisions.has(incident.incident_id)) return;
+    if (!incident || session.seenIncidents.has(incident.incident_id)) return;
     const decision = state.decisions.find(item => item.kind === 'timed_check' && item.incident_id === incident.incident_id);
     const work = { state, event, incident, decision, recorded: Boolean(decision) };
-    session.decisions.set(incident.incident_id, work);
+    session.seenIncidents.add(incident.incident_id);
+    session.pendingDecisions.set(incident.incident_id, work);
     if (decision) {
       this.#track(() => this.#persistTimed(session, work));
     } else {
@@ -246,7 +251,7 @@ export class OperationsWorker {
 
     if (session.controller.signal.aborted) return;
     const finishedAt = this.#clock();
-    const rawResponse = error?.rawResponse ?? response ?? null;
+    const rawResponse = auditModelResponse(error?.rawResponse ?? response, this.#model.source);
     work.decision = {
       session_id,
       command_id: logicalId('cmd', 'timed_check', session_id, incident_id),
@@ -263,7 +268,6 @@ export class OperationsWorker {
       model_output: {
         raw_choice: rawResponse?.choice ?? null,
         raw_response: rawResponse,
-        ...(error ? { error: errorDetail(error) } : {}),
         started_at: startedAt === undefined ? null : new Date(startedAt).toISOString(),
         responded_at: respondedAt === undefined ? null : new Date(respondedAt).toISOString(),
         ended_at: new Date(finishedAt).toISOString(),
@@ -275,7 +279,7 @@ export class OperationsWorker {
   }
 
   async #persistTimed(session, work) {
-    if (session.controller.signal.aborted || work.finished || work.saving) return;
+    if (session.controller.signal.aborted || work.saving) return;
     const { decision, incident, event, state } = work;
     work.saving = true;
     try {
@@ -283,15 +287,18 @@ export class OperationsWorker {
         const result = await this.#client.write('/decisions', decision);
         work.recorded = result.recorded === true;
       }
-      if (!session.controller.signal.aborted && work.recorded && decision.status === 'ok' &&
-          decision.choice === 'check_readiness' && decision.commit_result == null &&
+      if (!work.recorded) return;
+      if (!session.controller.signal.aborted && decision.status === 'ok' &&
+          decision.choice === 'check_readiness' && canProposeTimed(decision.commit_result) &&
           incident.status === 'open' && this.#clock() < Date.parse(incident.expires_at)) {
         await this.#onTimedDecision?.({ state, event, incident, decision });
       }
-      work.finished = true;
+      session.pendingDecisions.delete(incident.incident_id);
     } catch (error) {
       if (session.controller.signal.aborted || wrongSession(error)) return;
-      if (error.status >= 400 && error.status < 500 && error.status !== 429) work.finished = true;
+      if (error.status >= 400 && error.status < 500 && error.status !== 429) {
+        session.pendingDecisions.delete(incident.incident_id);
+      }
       throw error;
     } finally {
       work.saving = false;

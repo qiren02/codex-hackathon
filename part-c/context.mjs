@@ -1,4 +1,5 @@
 import { digest, logicalId } from './ids.mjs';
+import { auditModelResponse } from './runtime.mjs';
 
 const rankEvents = new Set([
   'session_started', 'table_state_changed', 'feed_status_changed', 'waiting_party_changed',
@@ -54,13 +55,15 @@ function pendingContext(state) {
   };
 }
 
-function rankInput(state) {
+function rankInput(state, feedCursor) {
   const dependsOn = dependencies(state);
   const facts = pendingContext(state);
   // Evidence can refresh while the operational facts and freshness stay the same.
   const key = digest({
     session_id: state.session_id,
     depends_on: dependsOn,
+    // Playback transitions invalidate earlier attempts even if the same facts return.
+    ...(feedCursor ? {feed_cursor: feedCursor} : {}),
     candidates: facts.candidates.map(candidate => candidate.candidate_id),
     waiting_parties: facts.waiting_parties.map(party => [party.party_id, party.size]),
     tables: facts.tables.map(table => [
@@ -170,8 +173,9 @@ function rankingDescription(facts, order) {
   return {items, evidence_ids, reason: items[0]?.reason ?? 'No work is pending.'};
 }
 
-async function publishRanking({client, model, clock, state, input, sessionSignal}) {
+async function publishRanking({client, model, clock, state, input, work}) {
   const {facts, dependsOn, key} = input;
+  const sessionSignal = work.signal;
   const orders = orderOptions(facts.candidates);
   const options = [...orders.keys()];
   const needsModel = facts.candidates.length > 1;
@@ -205,7 +209,7 @@ async function publishRanking({client, model, clock, state, input, sessionSignal
       error = caught;
       choice = null;
       status = caught?.code === 'invalid_output' ? 'invalid' : 'failed';
-      reason = `Ranking request failed: ${caught?.message ?? String(caught)}`;
+      reason = status === 'invalid' ? 'The adapter reported an invalid ranking response.' : 'The ranking request failed.';
     } finally {
       if (onAbort) signal.removeEventListener('abort', onAbort);
     }
@@ -213,8 +217,8 @@ async function publishRanking({client, model, clock, state, input, sessionSignal
   if (sessionSignal.aborted) return {published: false};
 
   const latest = await client.state();
-  if (latest.session_id !== state.session_id) return {published: false};
-  const changed = rankInput(latest).key !== key;
+  if (sessionSignal.aborted || latest.session_id !== state.session_id) return {published: false};
+  const changed = latest.feed.status !== 'playing' || rankInput(latest, work.feedCursor).key !== key;
   if (changed && status === 'ok') {
     status = 'late';
     reason = 'The ranking inputs changed before the response could be applied.';
@@ -228,7 +232,7 @@ async function publishRanking({client, model, clock, state, input, sessionSignal
   }
   const description = rankingDescription(facts, status === 'ok' ? order : []);
   const finishedAt = clock();
-  const rawResponse = error?.rawResponse ?? response ?? null;
+  const rawResponse = auditModelResponse(error?.rawResponse ?? response, model.source);
   const result = await client.write('/decisions', {
     session_id: state.session_id,
     command_id: logicalId('cmd', 'ranking', key),
@@ -245,7 +249,6 @@ async function publishRanking({client, model, clock, state, input, sessionSignal
     model_output: needsModel ? {
       raw_choice: rawResponse?.choice ?? null,
       raw_response: rawResponse,
-      ...(error ? {error: error.message ?? String(error)} : {}),
       started_at: new Date(startedAt).toISOString(),
       ended_at: new Date(finishedAt).toISOString(),
       elapsed_ms: finishedAt - startedAt,
@@ -255,7 +258,7 @@ async function publishRanking({client, model, clock, state, input, sessionSignal
   return {
     published: result.ranking_published === true && accepted.session_id === state.session_id &&
       accepted.ranking?.status === 'current' && accepted.ranking.decision_id === result.decision_id,
-    changed: changed || (accepted.session_id === state.session_id && rankInput(accepted).key !== key),
+    changed: changed || (accepted.session_id === state.session_id && rankInput(accepted, work.feedCursor).key !== key),
   };
 }
 
@@ -269,7 +272,7 @@ export function contextualOperations({client, model, clock = Date.now, onRanked}
   async function reconsider(work, pending) {
     const {event, notify} = pending;
     let state = await client.state();
-    if (state.session_id !== work.id) return;
+    if (state.session_id !== work.id || state.feed.status !== 'playing') return;
 
     for (const target of clearingTables(state)) {
       const table = clearingTables(state).find(item => item.table_id === target.table_id);
@@ -279,13 +282,14 @@ export function contextualOperations({client, model, clock = Date.now, onRanked}
       if (state.session_id !== work.id || work.signal.aborted) return;
     }
 
-    const input = rankInput(state);
+    if (state.feed.status !== 'playing') return;
+    const input = rankInput(state, work.feedCursor);
     const hasQueue = input.facts.candidates.length > 0 || state.ranking != null;
     let published = false;
     if (hasQueue && completeDependencies(state, input.dependsOn) && work.lastKey !== input.key) {
       const decision = state.decisions.find(item => item.decision_id === logicalId('dec', 'ranking', input.key));
       if (!decision) {
-        const result = await publishRanking({client, model, clock, state, input, sessionSignal: work.signal});
+        const result = await publishRanking({client, model, clock, state, input, work});
         published = result.published;
         if (result.changed) work.pending ??= {event};
       } else {
@@ -297,11 +301,11 @@ export function contextualOperations({client, model, clock = Date.now, onRanked}
     if ((published || notify) && onRanked && !work.signal.aborted) {
       pending.notify ??= event;
       const accepted = await client.state();
-      if (accepted.session_id !== work.id) return;
+      if (accepted.session_id !== work.id || accepted.feed.status !== 'playing') return;
       await onRanked({state: accepted, event: pending.notify});
       const after = await client.state();
       if (after.session_id !== work.id) return;
-      if (rankInput(after).key !== rankInput(accepted).key) work.pending ??= {event};
+      if (rankInput(after, work.feedCursor).key !== rankInput(accepted, work.feedCursor).key) work.pending ??= {event};
     }
   }
 
@@ -342,12 +346,14 @@ export function contextualOperations({client, model, clock = Date.now, onRanked}
         controller,
         signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
         cursor: 0,
+        feedCursor: 0,
       };
     }
 
     const work = session;
     if (event.cursor <= work.cursor || work.signal.aborted) return;
     work.cursor = event.cursor;
+    if (event.type === 'feed_status_changed') work.feedCursor = event.cursor;
     work.pending = {event, notify: notify ? event : work.pending?.notify};
     return start(work);
   }

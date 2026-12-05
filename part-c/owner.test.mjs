@@ -170,3 +170,19 @@ test('fixture authority stores the published owner summary in its snapshot', asy
   ]);
   assert.equal((await client.events(state.session_id, 0)).events.at(-1).type, 'owner_summary_recorded');
 });
+
+test('the summary reports when several different constraints share the same source time', () => {
+  const report = buildOwnerSummary({
+    state: {session_id: 'ses_demo', video_time_s: 10, tables: [table('t2', 2), table('t4', 4)]},
+    events: [
+      tableEvent(1, 0, {table_id: 't2', capacity: 2, occupancy: 'vacant', readiness: 'ready'}, 'ev_ready'),
+      tableEvent(2, 0, {table_id: 't4', capacity: 4, occupancy: 'occupied', readiness: 'unknown'}, 'ev_occupied'),
+      event(3, 'waiting_party_changed', 0, {party_id: 'p1', size: 2, status: 'waiting'}),
+      event(4, 'waiting_party_changed', 0, {party_id: 'p2', size: 4, status: 'waiting'}),
+      event(5, 'waiting_party_changed', 0, {party_id: 'p3', size: 8, status: 'waiting'}),
+    ],
+  });
+  assert.equal(report.coverage.known_s, 10);
+  assert.equal(report.coverage.overlap_s, 10);
+  assert.deepEqual(report.constraints.map(({observed_delay_s}) => observed_delay_s), [10, 10, 10]);
+});

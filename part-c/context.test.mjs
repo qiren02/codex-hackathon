@@ -274,3 +274,44 @@ test('assignment is reconsidered when reading a newly accepted ranking fails', a
   assert.equal((await client.state()).ranking.status, 'current');
   assert.equal(assignmentAttempts, 1);
 });
+
+test('resuming playback evaluates fresh ranking evidence after an in-flight pause', {timeout: 3000}, async () => {
+  const started = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  let calls = 0;
+  const {scenario, worker, run, bothPending} = await setup({
+    choose({options}) {
+      if (++calls === 2) {
+        started.resolve(options[0]);
+        return response.promise;
+      }
+      return {choice: options[0], reason: 'Order the current clearing work.'};
+    },
+  });
+  await bothPending();
+  await scenario.addDemand();
+  await worker.poll();
+  const choice = await started.promise;
+  await scenario.inputs.write('/observations', {kind: 'heartbeat', playback: 'paused', video_time_s: 60});
+  await worker.poll();
+  response.resolve({choice, reason: 'The order before the pause.'});
+  await worker.idle();
+  assert.equal(calls, 2);
+  const paused = await run();
+  assert.equal(paused.ranking.status, 'stale');
+  assert.equal(paused.decisions.findLast(decision => decision.kind === 'ranking').status, 'late');
+  await scenario.inputs.write('/observations', {kind: 'heartbeat', playback: 'playing', video_time_s: 60});
+  const state = await run();
+  assert.equal(calls, 3);
+  assert.equal(state.ranking.status, 'current');
+  assert.ok(state.ranking.items[0].evidence_ids.length > 0);
+});
+
+test('malformed ranking output stays auditable without serializing adapter diagnostics', async () => {
+  const {bothPending} = await setup({choose: () => ({choice: 1n, reason: 'Malformed', extra: 'private diagnostic'})});
+  const state = await bothPending();
+  const invalid = state.decisions.findLast(decision => decision.kind === 'ranking');
+  assert.equal(invalid.status, 'invalid');
+  assert.equal(invalid.model_output.raw_choice, null);
+  assert.ok(!JSON.stringify(invalid).includes('private diagnostic'));
+});

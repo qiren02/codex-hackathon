@@ -183,3 +183,27 @@ test('releasing a hold applied during a commit permits a fresh attempt on the sa
   assert.equal(assigned.tasks.length, 1);
   assert.equal(assigned.tasks[0].decision_id, selected.ranking.decision_id);
 });
+
+test('a blocked frame invalidates a clearing verdict after the view recovers', async () => {
+  const {client, scenario, run} = await setup();
+  const before = await client.state();
+  const candidateId = before.ranking.candidate_ids[0];
+  const tableId = before.candidates.find(candidate => candidate.candidate_id === candidateId).table_id;
+  await scenario.inputs.fixtureVerdict(candidateId);
+  await run();
+  const original = (await client.state()).candidates.find(candidate => candidate.candidate_id === candidateId).verification;
+
+  await scenario.inputs.observe(tableId, 61, 'vacant', 'needs_clearing', {blocked: true});
+  await run();
+  await scenario.inputs.observe(tableId, 62, 'vacant', 'needs_clearing');
+  await scenario.release();
+  const held = await run();
+  assert.equal(held.tasks.length, 0);
+  await assert.rejects(scenario.inputs.write('/candidates/' + candidateId + '/verification', {
+    ...original, command_id: 'replay_old_proof_in_a_new_verdict', verification_id: 'replayed_verdict_with_old_proof',
+  }), error => error.body?.reasons.includes('invalid_verification'));
+  await scenario.inputs.fixtureVerdict(candidateId);
+  const assigned = await run();
+  assert.equal(assigned.tasks.length, 1);
+  assert.notEqual(assigned.tasks[0].verification.verification_id, original.verification_id);
+});

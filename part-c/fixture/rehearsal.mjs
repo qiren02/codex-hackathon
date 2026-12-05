@@ -67,8 +67,11 @@ async function timedCase(client, {worker, inferenceInputs}, name, options = {}) 
     raw_choice: decision?.model_output?.raw_choice ?? null,
     assignments,
     inference_requests: modelInputs.length,
-    gate_rejections: [...(rejectedCue ?? []), ...events.filter(item => item.type === 'assign_rejected')
-      .flatMap(item => item.payload.reasons ?? [])],
+    trigger_rejections: rejectedCue ?? [],
+    decision_status: decision?.status ?? null,
+    assignment_result: decision?.commit_result ?? null,
+    gate_rejections: events.filter(item => ['proposal_rejected', 'assign_rejected'].includes(item.type))
+      .flatMap(item => item.payload.reasons ?? []),
     pre_inference_hold: modelInputs.length === 0,
     model_inputs_include_labels: modelInputs.some(input => 'evaluation_label' in input || 'expected' in input),
     staff_report: staffReport ?? null,
@@ -77,18 +80,11 @@ async function timedCase(client, {worker, inferenceInputs}, name, options = {}) 
   };
   const measured = timedMeasurement(state, events);
   const expected = scoreCase(name, observed);
-  const outcomeCounts = {
-    late: events.filter(item => item.type === 'incident_expired'
-      || (item.type === 'assign_rejected' && item.payload.reasons?.includes('expired'))).length,
-    wrong: expected.raw_choice_matches_script_label === false ? 1 : 0,
-    duplicate: events.filter(item => item.type === 'assign_rejected'
-      && item.payload.reasons?.includes('duplicate_task')).length,
-    missed: expected.expected.assigned === 1 && assignments === 0 ? 1 : 0,
-  };
   return {
     ...expected,
     observed,
-    outcome_counts: outcomeCounts,
+    // This in-process rehearsal has no staff-surface observations.
+    outcome_counts: {late: null, wrong: null, duplicate: null, missed: null},
     timing: {
       ...(measured ?? {session_id: state.session_id, incident_id: null, cue_to_commit_ms: null,
         cue_to_render_ms: null, three_second_goal_met: null, assigned_before_expiry: null}),
@@ -153,14 +149,16 @@ async function integratedRanking(client, rehearsal) {
     cue: () => scenario.inputs.cue(clearingTask.table_id, afterAcknowledge.video_time_s),
   }});
   const beforeBen = afterAcknowledge.tasks.length;
-  const noEligibleCandidate = afterAcknowledge.candidates.find(item => item.table_id === 'tbl_01' && item.status === 'pending');
-  const noEligibleStaff = afterAcknowledge.staff.filter(person => person.eligible_for_new_task).length;
+  const whileUnavailable = await client.state();
+  const noEligibleCandidate = whileUnavailable.candidates.find(item => item.table_id === 'tbl_01' && item.status === 'pending');
+  const noEligibleStaff = whileUnavailable.staff.filter(person => person.eligible_for_new_task).length;
   const noEligibleServer = {
     candidate_table: noEligibleCandidate?.table_id ?? null,
     eligible_servers: noEligibleStaff,
     assignments_before: beforeBen,
-    new_assignments: 0,
-    hold_reason: noEligibleCandidate?.hold_reason ?? 'no_eligible_staff',
+    new_assignments: whileUnavailable.tasks.filter(task =>
+      !afterAcknowledge.tasks.some(known => known.task_id === task.task_id)).length,
+    hold_reason: noEligibleCandidate?.hold_reason ?? null,
   };
 
   await scenario.makeBenAvailable();
@@ -304,7 +302,8 @@ export async function rehearseIntegratedDemo({client} = {}) {
       cue_to_first_actionable_render_wall_time_ms: null,
       sample_count: 0,
       render_sample_count: 0,
-      measured_delivery_runs: 2,
+      timed_fixture_cases: 2,
+      measured_delivery_runs: 0,
       three_second_attainment: null,
       browser_first_actionable_render_status: 'unverified_no_render_telemetry',
       assignment_expiry_reported_separately: [supported.timing, briefAbsence.timing]

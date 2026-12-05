@@ -21,3 +21,13 @@ export function scriptedModel(callback) {
     },
   };
 }
+
+// Record the choice before policy gating without storing the provider's response envelope.
+export function auditModelResponse(response, source) {
+  if (response == null) return null;
+  return {
+    ...(typeof response.choice === 'string' ? {choice: response.choice.slice(0, 512)} : {}),
+    ...(typeof response.refusal === 'string' ? {refusal: response.refusal.slice(0, 512)} : {}),
+    ...(source === 'scripted_fixture' ? {source} : {}),
+  };
+}

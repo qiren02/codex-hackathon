@@ -142,6 +142,7 @@ export function buildOwnerSummary({ state, events, fromVideoS = 0, toVideoS = st
     // parties are waiting during it. Category durations remain per attributed slice.
     if (supported.size === 0) return;
     counts.set('known_s', (counts.get('known_s') ?? 0) + duration);
+    if (supported.size > 1) counts.set('overlap_s', (counts.get('overlap_s') ?? 0) + duration);
     for (const partyId of supportedPartyIds) sampledParties.add(partyId);
     counts.set('sample_size', sampledParties.size);
     for (const [kind, values] of supported) {
@@ -198,6 +199,8 @@ export function buildOwnerSummary({ state, events, fromVideoS = 0, toVideoS = st
   const coverage = {
     denominator_s: denominator,
     known_s: known,
+    // Seconds with two or more constraints. Category durations are not additive.
+    overlap_s: counts.get('overlap_s') ?? 0,
     unknown_s: unknown,
     sample_size: sampleSize,
     unit: 'source_seconds',

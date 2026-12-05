@@ -11,7 +11,7 @@ const busyTask = task => ['assigned', 'acknowledged'].includes(task.status);
 
 export function createFixture({clock = Date.now} = {}) {
   const commands = new Map();
-  let state, events, evidence, observations, proposals;
+  let state, events, evidence, observations, proposals, blockedFrames;
   const now = () => new Date(clock()).toISOString();
   function emit(type, payload, actor = 'fixture') {
     events.push({
@@ -44,6 +44,11 @@ export function createFixture({clock = Date.now} = {}) {
   const tableCurrent = table => table && !table.stale
     && !['view_blocked', 'tabletop_blocked', 'stale'].includes(table.reason)
     && evidenceCurrent(table.evidence_id, table);
+
+  function verificationEvidenceCurrent(id, table) {
+    return evidenceCurrent(id, table)
+      && evidence.get(id).frame_index > (blockedFrames.get(table.table_id) ?? -1);
+  }
 
   function changeCommitment(staff, taskId) {
     staff.committed_task_id = taskId;
@@ -100,7 +105,7 @@ export function createFixture({clock = Date.now} = {}) {
       else if (!tableCurrent(table) || table.occupancy !== 'vacant' || table.readiness !== 'needs_clearing') reason = 'obsolete';
       else if (verdict?.verdict !== 'supported' || verdict.checked_table_rev !== table.table_rev
         || !verdict.checked_evidence_ids.length
-        || !verdict.checked_evidence_ids.every(id => evidenceCurrent(id, table))) reason = 'verification_required';
+        || !verdict.checked_evidence_ids.every(id => verificationEvidenceCurrent(id, table))) reason = 'verification_required';
     } else reason = 'obsolete';
     if (!reason && !staff?.checked_in) reason = 'staff_not_checked_in';
     if (!reason && !staff.available) reason = 'staff_unavailable';
@@ -172,6 +177,7 @@ export function createFixture({clock = Date.now} = {}) {
       const status = body.playback ?? 'playing';
       if (state.feed.status !== status) {
         state.feed.status = status;
+        relevantChange();
         emit('feed_status_changed', {status});
         if (status === 'ended') endFeed();
       }
@@ -208,9 +214,13 @@ export function createFixture({clock = Date.now} = {}) {
       cancelTimedCandidate(incident);
       response = ok({incident_id: incident.incident_id});
     } else if (kind === 'table_observation') {
+      const blocked = proof.blocked || ['view_blocked', 'tabletop_blocked'].includes(body.reason);
+      if (blocked) {
+        blockedFrames.set(table_id, proof.frame_index);
+      }
       const changed = table.occupancy !== body.occupancy || table.readiness !== body.readiness;
       Object.assign(table, {occupancy: body.occupancy, readiness: body.readiness, reason: body.reason,
-        evidence_id, last_reliable_video_s: nextTime, stale: Boolean(proof.blocked)});
+        evidence_id, last_reliable_video_s: nextTime, stale: Boolean(blocked)});
       if (changed) {
         table.table_rev++;
         table.state_since_video_s = nextTime;
@@ -231,6 +241,8 @@ export function createFixture({clock = Date.now} = {}) {
           candidate.status = 'cancelled';
           relevantChange('candidate_rev');
           emit('candidate_cancelled', candidate, 'system');
+        } else if (blocked) {
+          candidate.hold_reason = 'verification_required';
         }
       }
       response = ok();
@@ -257,6 +269,7 @@ export function createFixture({clock = Date.now} = {}) {
       evidence = new Map();
       observations = new Map();
       proposals = new Map();
+      blockedFrames = new Map();
       emit('session_started', {mode: 'fixture'});
       return [201, {session_id: state.session_id, venue_id: state.venue_id, mode: state.mode, footage_kind: 'none'}];
     }
@@ -330,7 +343,7 @@ export function createFixture({clock = Date.now} = {}) {
         const completeStamps = Object.keys(state.stamps).every(key => Number.isInteger(body.depends_on?.[key]))
           && state.tables.every(table => Number.isInteger(body.depends_on?.table_rev?.[table.table_id]));
         if (!validOrder || !completeStamps) decision.status = 'invalid';
-        else if (!dependenciesMatch(body.depends_on)) decision.status = 'late';
+        else if (state.feed.status !== 'playing' || !dependenciesMatch(body.depends_on)) decision.status = 'late';
         if (decision.status !== body.status) decision.submitted_status = body.status;
       }
       const publish = body.kind === 'ranking' && decision.status === 'ok';
@@ -392,7 +405,7 @@ export function createFixture({clock = Date.now} = {}) {
       const table = tableFor(candidate.table_id);
       if (candidate.status !== 'pending' || body.origin !== 'test_harness'
         || body.checked_table_rev !== table.table_rev || !body.checked_evidence_ids?.length
-        || !body.checked_evidence_ids.every(id => evidenceCurrent(id, table))) return rejected('invalid_verification');
+        || !tableCurrent(table) || !body.checked_evidence_ids.every(id => verificationEvidenceCurrent(id, table))) return rejected('invalid_verification');
       candidate.verification = {...body, provenance: 'simulation'};
       emit('candidate_verification_recorded', {candidate_id: candidate.candidate_id, ...candidate.verification});
       return ok({candidate_id: candidate.candidate_id, verification_id: body.verification_id,

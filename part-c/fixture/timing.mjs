@@ -10,6 +10,7 @@ export function timedMeasurement(state, events, renders = []) {
   const decision = state.decisions.find(item => item.kind === 'timed_check' && item.incident_id === incidentId);
   const task = state.tasks.find(item => item.task_type === 'readiness_check' && item.incident_id === incidentId);
   const render = task && renders.filter(item => item.mode === 'fixture_browser' && item.session_id === state.session_id
+    && item.selected_staff_id && item.selected_staff_id === task.assignee_staff_id
     && item.task_id === task.task_id && item.incident_id === incidentId
     && elapsed(task.assigned_at, item.at) != null)
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))[0];

@@ -19,7 +19,7 @@ For the T1 staff surface on a host that permits a localhost listener:
 node part-c/fixture/viewer.mjs
 ```
 
-Open the printed local URL and follow the terminal prompts. **Run evidence** displays the first actionable render. The terminal records the matching cue, inference, assignment and browser render timestamps with their session, incident and task IDs. The record reports the three-second delivery goal and the assignment deadline separately.
+Open the printed local URL, select Aisha in **Staff work**, and follow the terminal prompts. **Run evidence** displays the first actionable render. The terminal records the matching cue, inference, assignment and browser render timestamps with their session, incident, task and selected server IDs. The record reports the three-second delivery goal and the assignment deadline separately.
 
 ## Connect the worker to Part A
 

@@ -58,7 +58,7 @@
     }
   }
 
-  async function postTask(task, action, button) {
+  async function postTask(task, action, button, outcome) {
     const session = snapshot.session_id;
     const key = `${session}:${task.task_id}:${action}`;
     if (pendingWrites.has(key)) return;
@@ -68,7 +68,7 @@
     try {
       const response = await fetch(`/tasks/${encodeURIComponent(task.task_id)}/${action}`, {
         method: 'POST', headers: {'content-type': 'application/json'},
-        body: JSON.stringify({session_id: session, command_id: key, staff_id: task.assignee_staff_id, outcome: 'table_ready'}),
+        body: JSON.stringify({session_id: session, command_id: key, staff_id: task.assignee_staff_id, outcome}),
       });
       if (!response.ok) {
         const body = await response.json();
@@ -104,7 +104,8 @@
     const selected = byId('server').value;
     byId('server').replaceChildren(new Option('All servers', ''), ...snapshot.staff.map(record => new Option(record.name, record.staff_id)));
     if (snapshot.staff.some(record => record.staff_id === selected)) byId('server').value = selected;
-    const rows = staffRows(snapshot, byId('server').value);
+    const selectedStaffId = byId('server').value;
+    const rows = staffRows(snapshot, selectedStaffId);
     if (!rows.length) add(tasks, 'p', 'No tasks for this selection');
     for (const task of rows) {
       const row = add(tasks, 'article', '');
@@ -114,24 +115,28 @@
       add(row, 'p', task.evidence_ids.join(', '), 'quiet');
       if (task.verification?.origin === 'test_harness') add(row, 'p', 'Simulated verification', 'label');
       add(row, 'p', `Physical outcome · ${task.physical_outcome.status}${task.physical_outcome.provenance ? ' · simulated' : ''}`, 'quiet');
+      if (task.reported?.outcome) add(row, 'p', 'Staff report · ' + task.reported.outcome.replaceAll('_', ' '), 'quiet');
       if (!task.actionable) continue;
       if (task.status === 'assigned') {
         const ack = add(row, 'button', 'Acknowledge');
         ack.addEventListener('click', () => postTask(task, 'ack', ack));
       }
       const done = add(row, 'button', 'Report table ready');
-      done.addEventListener('click', () => postTask(task, 'report-done', done));
+      done.addEventListener('click', () => postTask(task, 'report-done', done, 'table_ready'));
+      const notReady = add(row, 'button', 'Report table not ready');
+      notReady.addEventListener('click', () => postTask(task, 'report-done', notReady, 'table_not_ready'));
+      if (!selectedStaffId || selectedStaffId !== task.assignee_staff_id) continue;
       const key = `${snapshot.session_id}:${task.task_id}`;
       if (rendered.has(key) || pendingPaint.has(key)) continue;
       const sessionId = snapshot.session_id;
       pendingPaint.add(key);
       requestAnimationFrame(() => requestAnimationFrame(() => {
         pendingPaint.delete(key);
-        if (document.visibilityState !== 'visible' || snapshot.session_id !== sessionId
+        if (document.visibilityState !== 'visible' || snapshot.session_id !== sessionId || byId('server').value !== selectedStaffId
           || !row.isConnected || done.disabled || !done.getClientRects().length) return;
         const bounds = done.getBoundingClientRect();
         if (bounds.bottom <= 0 || bounds.top >= innerHeight || bounds.right <= 0 || bounds.left >= innerWidth) return;
-        const record = {session_id: sessionId, incident_id: task.incident_id, task_id: task.task_id,
+        const record = {session_id: sessionId, selected_staff_id: selectedStaffId, incident_id: task.incident_id, task_id: task.task_id,
           at: new Date().toISOString(), mode: 'fixture_browser'};
         rendered.set(key, record);
         console.info('floormind_first_actionable', JSON.stringify(record));
