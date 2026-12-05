@@ -1,0 +1,123 @@
+.owner-report {
+  --report-ink: #202b23;
+  --report-muted: #536155;
+  --report-paper: #f6f4eb;
+  --report-white: #fffcf4;
+  --report-line: #d6d8c9;
+  --report-forest: #203c31;
+  --report-mint: #dce9d4;
+  --report-amber: #f0dfb5;
+  --report-smoke: #e6e8df;
+  background: var(--report-paper);
+  color: var(--report-ink);
+  color-scheme: light;
+  font: 16px/1.55 "Avenir Next", "Trebuchet MS", sans-serif;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+
+.owner-report p { color: var(--report-muted); line-height: inherit; }
+.owner-report a { color: inherit; text-underline-offset: .2em; }
+.owner-report :focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+.report-inner { width: min(1120px, calc(100% - 48px)); margin-inline: auto; }
+.report-masthead { background: var(--report-forest); color: var(--report-white); }
+.report-topline {
+  padding: 22px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  border-bottom: 1px solid #ffffff42;
+}
+.report-topline span { letter-spacing: .14em; text-transform: uppercase; font-size: .78rem; font-weight: 700; }
+.report-topline nav { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: .84rem; }
+.report-intro { padding: clamp(30px, 6.5cqw, 72px) 0 44px; display: grid; grid-template-columns: 1.5fr 1fr; align-items: end; gap: 24px; }
+.owner-report h1, .owner-report h2 { font: 400 clamp(1.85rem, 4.2cqw, 3rem)/1.07 Georgia, serif; letter-spacing: -.043em; }
+.owner-report h1 { font-size: clamp(2.5rem, 7cqw, 5.8rem); max-width: 11ch; }
+.report-intro p { color: #e1e9dd; margin: 0; max-width: 34ch; }
+.report-content { padding-block: 34px 58px; }
+.report-content > section + section { margin-top: 52px; }
+.report-section-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 18px; }
+.report-section-head p { margin: 0; font-size: .88rem; }
+.report-connection { margin-bottom: 14px; }
+.report-peak-layout { display: grid; grid-template-columns: minmax(185px, .76fr) minmax(0, 2fr); gap: 16px; }
+.report-peak-stat { background: var(--report-mint); border: 1px solid #b9c9b1; padding: clamp(20px, 4cqw, 35px); }
+.report-peak-stat h3 { font-size: .95rem; }
+.report-peak-value, .report-value { display: block; color: var(--report-forest); }
+.report-peak-value { font: clamp(3.4rem, 8cqw, 5.6rem)/1 Georgia, serif; letter-spacing: -.09em; margin: 12px 0 8px; }
+.report-peak-stat p strong { color: var(--report-ink); }
+.report-peak-stat p + p { margin-top: 12px; font-size: .85rem; }
+.report-chart { margin: 0; padding: clamp(14px, 3cqw, 26px); background: var(--report-white); border: 1px solid var(--report-line); }
+.report-chart figcaption { font-weight: 650; margin-bottom: 16px; }
+.report-graph { display: grid; grid-template-columns: max-content minmax(0, 1fr); font-size: .78rem; color: var(--report-muted); }
+.report-graph-scale { display: flex; flex-direction: column; justify-content: space-between; padding-right: 9px; text-align: right; white-space: nowrap; }
+.report-graph-scale span:first-child { transform: translateY(-50%); }
+.report-graph-scale span:last-child { transform: translateY(50%); }
+.report-graph-area {
+  min-height: 138px;
+  position: relative;
+  border-block: 1px solid var(--report-line);
+  background: linear-gradient(to bottom, transparent calc(50% - .5px), var(--report-line) 50%, transparent calc(50% + .5px));
+}
+.report-graph-area svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.report-graph-area rect { fill: var(--report-mint); }
+.report-graph-area path { fill: none; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.report-graph-area .report-observed { stroke: var(--report-forest); stroke-width: 4px; }
+.report-graph-area .report-illustrative { stroke: #7c6351; stroke-width: 2px; stroke-dasharray: 5 5; }
+.report-graph-times { grid-column: 2; position: relative; display: flex; justify-content: space-between; margin-top: 7px; white-space: nowrap; }
+.report-graph-times span[style] { position: absolute; transform: translateX(-50%); }
+.report-graph-legend { display: flex; flex-wrap: wrap; gap: 5px 18px; margin: 15px 0 0; padding: 0; list-style: none; font-size: .78rem; }
+.report-graph-legend li { display: flex; align-items: center; gap: 7px; }
+.report-graph-legend li::before { content: ''; width: 20px; border-top: 3px solid var(--report-forest); }
+.report-graph-legend li + li::before { border-top: 2px dashed #7c6351; }
+.report-chart-note { margin-top: 14px; font-size: .82rem; }
+.report-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--report-line); border: 1px solid var(--report-line); gap: 1px; }
+.report-card { padding: 20px clamp(14px, 2cqw, 26px); background: var(--report-white); }
+.report-card h3 { font-size: .94rem; font-weight: 650; }
+.report-value { font: clamp(1.9rem, 4.3cqw, 3.45rem)/1 Georgia, serif; letter-spacing: -.06em; margin: 13px 0 10px; }
+.report-card.report-attention { background: var(--report-amber); }
+.report-card p { margin: 0; font-size: .82rem; }
+.report-floor-layout { margin-top: 22px; display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 16px; }
+.report-floor-panel, .report-takeaway, .report-owner-summary { border: 1px solid var(--report-line); padding: clamp(16px, 3cqw, 26px); background: var(--report-white); }
+.report-floor-panel h3, .report-takeaway h3 { margin: 0 0 12px; font-size: 1rem; }
+.report-table-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.report-table-strip li { min-height: 92px; border: 1px solid #bca069; padding: 10px; background: var(--report-amber); display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
+.report-table-strip [data-tone="unknown"] { background: repeating-linear-gradient(135deg, var(--report-smoke) 0 8px, #f2f2e8 8px 16px); border-color: #c4c8b8; }
+.report-table-strip [data-tone="ready"] { background: var(--report-mint); border-color: #9fb49e; }
+.report-table-strip [data-tone="occupied"] { background: var(--report-forest); color: var(--report-white); border-color: var(--report-forest); }
+.report-table-strip strong { font-size: .9rem; }
+.report-table-strip span { font-size: .79rem; }
+.report-takeaway { background: var(--report-mint); }
+.report-takeaway p, .report-owner-summary p { font-size: .91rem; }
+.report-owner-summary { margin-top: 16px; }
+.owner-report .report-owner-summary h2 { font: 650 1rem/1.4 "Avenir Next", "Trebuchet MS", sans-serif; letter-spacing: normal; }
+.report-metric-grid { border-top: 1px solid var(--report-line); }
+.report-metric { border-bottom: 1px solid var(--report-line); display: grid; grid-template-columns: minmax(135px, .8fr) minmax(0, 1.6fr) minmax(0, 1fr); gap: 5px 24px; padding: 15px 0; }
+.report-metric h3 { font-size: .98rem; }
+.report-metric p { margin: 0; font-size: .91rem; }
+.report-metric p:first-of-type { color: var(--report-ink); }
+.report-metric b { display: block; font-size: .73rem; text-transform: uppercase; letter-spacing: .06em; }
+
+@container (max-width: 700px) {
+  .report-intro, .report-floor-layout, .report-peak-layout { grid-template-columns: 1fr; }
+  .report-intro { gap: 16px; }
+  .report-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-metric { grid-template-columns: minmax(0, 1fr); }
+  .report-metric b { display: inline; margin-right: .35em; }
+}
+
+@container (max-width: 440px) {
+  .report-inner { width: calc(100% - 28px); }
+  .report-graph-times .report-minor-tick { display: none; }
+}
+
+@media print {
+  .shell:has(.owner-report) { display: block; }
+  .shell:has(.owner-report) > .rail, .report-topline nav { display: none; }
+  .report-masthead { background: white; color: var(--report-ink); }
+  .report-intro { padding-top: 20px; }
+  .report-intro p { color: var(--report-ink); }
+  .report-content > section + section { margin-top: 28px; }
+  .report-metric, .report-card, .report-floor-panel, .report-takeaway { break-inside: avoid; }
+}

@@ -250,6 +250,25 @@ test('Ben availability waits for the snapshot and preserves the committed T2 ass
   expect(posts).toHaveLength(1)
 })
 
+test('owner report counts simulated table facts and labels replay camera coverage', async ({ page }) => {
+  let state = f1
+  await connect(page, () => state)
+  await page.getByRole('button', { name: 'Owner Report' }).click()
+  const snapshot = page.getByRole('region', { name: 'Current floor snapshot' })
+  const ready = snapshot.getByRole('article').filter({ hasText: 'Ready to seat' }).locator('strong')
+  const table4 = snapshot.getByRole('listitem').filter({ hasText: 'T4' })
+
+  await expect(snapshot.getByText('0 occupied · 4 of 4 tables have known occupancy')).toBeVisible()
+  await expect(ready).toHaveText('1 of 4')
+  await expect(table4).toContainText('Vacant · ready')
+
+  state = r1
+  await expect(snapshot.getByText('1 occupied · 1 of 4 tables have known occupancy')).toBeVisible()
+  await expect(ready).toHaveText('0 of 1')
+  await expect(table4).toContainText('Occupancy unknown')
+  await expect(table4).toContainText('Outside camera coverage')
+})
+
 test('owner summary renders supplied window, limits, and constraint evidence', async ({ page }) => {
   let state = f1
   const posts = await connect(page, () => state)
@@ -272,8 +291,8 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
   await expect(owner.getByText('Sample size: 1')).toBeVisible()
   await expect(owner.getByText('Summary evidence: evd_0000000000000002')).toBeVisible()
   await owner.getByText('Observation coverage').click()
-  await expect(owner.getByText(/"usable_cases": 1,/)).toBeVisible()
-  await expect(owner.getByText(/"unknown_duration_s": 15/)).toBeVisible()
+  await expect(owner.locator('dl > div').filter({ hasText: 'Usable cases' })).toHaveText('Usable cases1')
+  await expect(owner.locator('dl > div').filter({ hasText: 'Unknown time' })).toHaveText('Unknown time15 s')
   await expect(owner.getByText('reset delay · Evidence evd_0000000000000002')).toBeVisible()
   await expect(owner.getByText('table mix mismatch · Evidence evd_0000000000000004')).toBeVisible()
 
@@ -299,8 +318,17 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
   } }
   await expect(page.getByText('Shared state refresh failed.', { exact: false })).toBeVisible()
   await expect(owner.getByText('Review confirmed coverage.')).toBeVisible()
-  state = { ...state, owner_summary: { status: 'available', next_action: 'Coverage recovered.', evidence_ids: [] } }
+  state = { ...state, owner_summary: { status: 'available', next_action: 'Coverage recovered.', evidence_ids: [],
+    coverage: { unit: 'source_seconds', denominator_s: 24, known_s: 20, unknown_s: 4, overlap_s: 2, sources: ['simulation'],
+      limits: ['One table was out of view.'] } } }
   await expect(owner.getByText('Coverage recovered.')).toBeVisible()
+  await page.getByRole('button', { name: 'Owner Report' }).click()
+  const reportOwner = page.getByRole('region', { name: 'Current floor snapshot' }).getByRole('region', { name: 'Owner summary' })
+  await expect(reportOwner.getByText('Coverage recovered.')).toBeVisible()
+  await reportOwner.getByText('Observation coverage').click()
+  await expect(reportOwner.locator('dl > div').filter({ hasText: 'Time with known coverage' })).toHaveText('Time with known coverage20 s')
+  await expect(reportOwner.getByText('One table was out of view.')).toBeVisible()
+  await expect(page.locator('pre')).toHaveCount(0)
   expect(posts).toEqual([])
 })
 

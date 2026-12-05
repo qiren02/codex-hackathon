@@ -102,7 +102,7 @@ export type Snapshot = {
     source?: string
     sample_size?: number
     evidence_ids?: string[]
-    constraints?: { kind: string; evidence_ids: string[] }[]
+    constraints?: { kind: string; evidence_ids: string[]; observed_delay_s?: number }[]
     next_action?: string
   }
 }
@@ -141,7 +141,9 @@ function validOwnerSummary(value: unknown): boolean {
     (value.window == null || (object(value.window) &&
       typeof value.window.from_video_s === 'number' && typeof value.window.to_video_s === 'number')) &&
     (value.constraints == null || (Array.isArray(value.constraints) && value.constraints.every(constraint =>
-      object(constraint) && typeof constraint.kind === 'string' && idsOrNull(constraint.evidence_ids))))
+      object(constraint) && typeof constraint.kind === 'string' && idsOrNull(constraint.evidence_ids) &&
+      (constraint.observed_delay_s == null || (typeof constraint.observed_delay_s === 'number' &&
+        Number.isFinite(constraint.observed_delay_s) && constraint.observed_delay_s >= 0)))))
 }
 
 export function parseSnapshot(value: unknown): Snapshot {

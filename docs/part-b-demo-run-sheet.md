@@ -20,7 +20,7 @@ Use a 1440 × 900 browser window. Open the local fixture at <http://127.0.0.1:41
 - **0–15 s:** “FloorMind helps a shift manager see what needs attention and where.” Point to **Simulated fixture**, the floor and the ranked decisions. Dispatch is held; Table 02 is initially first.
 - **15–40 s:** Select **Follow priority**, then **Check in party of four**. Table 04 moves to the top and the floor follows it. Read the reason: a party of four is waiting and no other four-seat table is ready. The details identify the observation as simulation and say independent verification was not run.
 - **40–55 s:** Select **Clear Table 02** to show manual selection, then **Reset fixture**. Open **Staff tasks**: the sample says **No committed staff tasks**. The owner summary is unavailable.
-- **55–75 s:** Open **Live Feed**: its clips are labeled **Sample replay**. Open **Raw Data** to show the fixture mode, simulation provenance, held dispatch and empty tasks. Return to Twin.
+- **55–75 s:** Open **Live Feed** and point out the **Sample replay** label. Open **Owner Report** and show the simulated floor snapshot, held dispatch and recorded task count. Return to Twin.
 - **75–90 s, if time:** State the distinction: the selected Xynese clips are real recorded footage, while this local state and priority shift are simulated. Playback alone does not establish a link to the displayed state. Neither selected clip supports a complete-table departure; timed readiness uses fixture cues.
 
 ## Connected rehearsal

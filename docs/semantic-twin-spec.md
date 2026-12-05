@@ -4,7 +4,7 @@
 
 ## Primary operator experience
 
-Use a left menu with three tabs. **Twin** opens the main operator view, with the 3D floor in the center and ranked decisions and their details alongside it. **Live Feed** shows the video player and source label. Label sample files as replay and keep playback independent from fixture changes unless a shared source explicitly links them. **Raw Data** shows the latest accepted snapshot as readable JSON, with session, revision and source where supplied.
+Use a left menu with three tabs. **Twin** opens the main operator view, with the 3D floor in the center and ranked decisions and their details alongside it. **Live Feed** shows the video player and source label. Label sample files as replay and keep playback independent from fixture changes unless a shared source explicitly links them. **Owner Report** presents the supplied peak observation, floor statistics from the latest accepted snapshot, observation coverage, and metrics to track across shifts.
 
 In Twin, update queue order from the supplied ranking. Clicking a decision highlights its mapped table and focuses the camera. Let operators pan and zoom. Put a **Home** button inside the scene that restores the starting camera and overview selection. Place **Ask the agent** below the scene. Connect it to an approved Part C question interface when available. In fixture mode, label example answers and limit them to facts contained in the sample state. Show an unavailable message for unsupported questions. Start with an angled overview, simple tables, a guest-request location and an entrance marker. Show table labels, capacity and readiness in text as well as color. Use the final overhead reference to place entities.
 

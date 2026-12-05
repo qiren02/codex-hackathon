@@ -26,7 +26,7 @@ This command builds the app, runs state tests, runs browser checks on the local 
 ## Manual rehearsal checks
 
 1. Open the Twin with no API URL. Ask “Why is this table first?” Check that the answer is labeled **Fixture answer** and reflects the displayed queue. Ask an unsupported question and check that the app says what it can answer.
-2. Open Live Feed. Check the sample replay label and verify both clips open. Check that playback alone leaves the fixture state unchanged. Open Raw Data and confirm its fixture mode and revision match the Twin.
+2. Open Live Feed. Check the sample replay label and verify both clips open. Check that playback alone leaves the fixture state unchanged. Open Owner Report and confirm its floor snapshot reflects the Twin's fixture state.
 3. Rehearse at the stage and narrow viewports. Check that labels and controls are usable, then run the WebGL fallback test from the automated suite.
 
 ## Record live results separately

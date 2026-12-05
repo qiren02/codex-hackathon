@@ -1,6 +1,6 @@
 # FloorMind
 
-FloorMind shows a restaurant's floor, what needs attention, and why it comes first. Use **Twin** for the floor and tasks, **Live Feed** for recorded clips, and **Raw Data** for the state behind the display.
+FloorMind shows a restaurant's floor, what needs attention, and why it comes first. Use **Twin** for the floor and tasks, **Live Feed** for recorded clips, and **Owner Report** for peak occupancy, the current floor snapshot, and metrics to track across shifts.
 
 ## Quick local demo
 
@@ -40,7 +40,7 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) in additio
    uv run --locked python -m floormind.fixtures f0
    ```
 
-   The Twin should show **Simulated fixture**. Open **Raw Data** to see the session and four tables. The fixture sends a short sequence of updates and then stops. Its observations can become stale once updates stop.
+   The Twin should show **Simulated fixture**. Open **Owner Report** to see the simulated floor snapshot and the four table statuses. The fixture sends a short sequence of updates and then stops. Its observations can become stale once updates stop.
 
 The backend stores local state and evidence under `.floormind/`. If port 5173 is busy, free it before starting the connected frontend. The backend already allows that browser address.
 
