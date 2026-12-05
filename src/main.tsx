@@ -371,9 +371,9 @@ function App() {
                     onClick={event => { event.stopPropagation(); dispatch({ type: 'select', entityId: table.id, workId: null }) }}>
                     <TableFurniture seats={table.displaySeats ?? table.seats} replayStyle={table.displaySeats != null} width={width} depth={table.depth ?? 1.18}
                       selected={active} occupantCount={table.occupantCount} occupied={table.occupancy === 'Occupied'} />
-                    <Html portal={{ current: labelLayer }} center position={[0, 1.88, 0]}
+                    <Html portal={{ current: labelLayer }} center position={[0, oshxonaReplay ? 1.88 : 1.24, 0]}
                       zIndexRange={active ? [40, 31] : [30, 2]} style={{ pointerEvents: 'none' }}>
-                      <div className={`table-label anchored ${active ? 'selected' : ''} ${table.occupancy === 'Unmonitored' ? 'unmonitored' : ''}`}>
+                      <div className={`table-label anchored ${oshxonaReplay ? 'replay-table' : ''} ${active ? 'selected' : ''} ${table.occupancy === 'Unmonitored' ? 'unmonitored' : ''}`}>
                         <strong>{table.name} <small>{table.displaySeats != null ? `≈${table.displaySeats}` : table.seats} seats</small></strong>
                         <span>{table.occupancy}{table.occupancy === 'Occupied' && table.occupantCount != null && ` · ${table.occupantCount}`}</span>
                         {table.occupancy === 'Occupied' && table.occupantCount == null && <span>Count unknown</span>}
