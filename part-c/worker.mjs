@@ -196,11 +196,16 @@ export class OperationsWorker {
         controller.abort(new DOMException('The cue deadline elapsed.', 'TimeoutError'));
       }, remainingMs);
       try {
-        input.evidence = await raceAbort(() => this.#client.evidence(evidence_id, { signal }), signal);
-        if (input.evidence?.evidence_id !== evidence_id || input.evidence.table_id !== table_id ||
-            (input.evidence.session_id && input.evidence.session_id !== session_id)) {
+        const evidence = await raceAbort(() => this.#client.evidence(evidence_id, { signal }), signal);
+        if (evidence?.evidence_id !== evidence_id || evidence.table_id !== table_id ||
+            (evidence.session_id && evidence.session_id !== session_id) ||
+            (event.segment_id && evidence.segment_id !== event.segment_id) ||
+            evidence.held || evidence.blocked ||
+            (mode === 'replay' && evidence.source_kind !== 'camera_real')) {
           verdict = { status: 'invalid', reason: 'Evidence does not match the departure cue.' };
         } else if (this.#clock() < deadline) {
+          const { camera_id, segment_id, video_time_s, frame_index, source_kind } = evidence;
+          input.evidence = { evidence_id, table_id, camera_id, segment_id, video_time_s, frame_index, source_kind };
           startedAt = this.#clock();
           response = await raceAbort(() => this.#model.choose({ ...input, signal }), signal);
           respondedAt = this.#clock();
