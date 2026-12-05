@@ -7,7 +7,7 @@ Open the [public FloorMind prototype](https://floormind-shift-demo.nishynair.cha
 1. In **Twin**, click **Play sample**. The cyan dots follow approximate movement from the footage. Open **Live Feed** and confirm the same clip is still playing, then return to Twin.
 2. Enable **Follow priority** and select **Check in party of eight**. The prototype moves its simulated eight-seat table to the top. The connected four-person scenario uses the shared venue's operational capacities.
 3. Select **Staff tasks · simulation**. Aisha sees a check for the foreground table, T2. Choose **Acknowledge**, then **Report checked**. The report leaves table readiness unverified.
-4. Open **Raw Data** during the staff drill to inspect the simulated task. Select **Return to CCTV** from Twin to restart the clip. **Reset replay** starts an empty browser rehearsal.
+4. Open **Owner Report** during the staff drill to see the simulated task and table status. The historical peak and illustrative trend are separate from the demo session. Select **Return to CCTV** from Twin to restart the clip. **Reset replay** starts an empty browser rehearsal.
 
 The prototype uses recorded CCTV and browser-only simulated decisions and staff tasks. Use the connected demo to show backend evidence and committed task records.
 
