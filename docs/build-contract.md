@@ -1,6 +1,6 @@
 # FloorMind shared build contract
 
-**Status: Part B approved the proposed baseline. Parts A and C are pending. Shared implementation sign-off remains open.**
+**Status: Parts B and C approved the proposed baseline. Part A is pending. Shared implementation sign-off remains open.**
 
 ## Team sign-off
 
@@ -12,9 +12,9 @@
 |---|---|---|
 | A · Perception and shared state | Part A owner | Pending |
 | B · Spatial and staff | Nishynair | Approved for the reviewed revision |
-| C · Operations intelligence | Part C owner | Pending |
+| C · Operations intelligence | xieyi-bit | Approved for the reviewed revision |
 
-Parts A and C can record approval of the reviewed revision in this table or in a linked GitHub review. If the schema or policy changes, record the new revision and renew the affected approvals before marking the contract approved for implementation.
+Part A can record approval of the reviewed revision in this table or in a linked GitHub review. If the schema or policy changes, record the new revision and renew the affected approvals before marking the contract approved for implementation.
 
 Use the [merged v0.8 draft](05-shared-contract-draft.md) for the exact payloads, commands, endpoints and examples. This document records the common implementation baseline and the decisions that still need approval. Keep payloads in one place. Once a decision is approved, update v0.8 and the decision status here together.
 
