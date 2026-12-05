@@ -1,20 +1,13 @@
-import { readFileSync } from 'node:fs'
+import { contractExample } from './contract-examples.mjs'
 import { expect, test } from '@playwright/test'
 import type { Snapshot, VenueLayout } from '../src/adapter'
 
 test.skip(!process.env.FLOORMIND_TEST_CONTRACT, 'Run with npm run test:contract')
 
-const contract = readFileSync(new URL('../docs/05-shared-contract-draft.md', import.meta.url), 'utf8')
-function example<T>(section: string): T {
-  const block = contract.split(section)[1]?.split('```json\n')[1]?.split('```')[0]
-  if (!block) throw new Error(`No JSON example under ${section}`)
-  return JSON.parse(block) as T
-}
-
 test('connected UI waits for ranked and committed snapshots and drops a retired session', async ({ page }) => {
-  const venue = example<VenueLayout>('## 4. Venue layout files')
-  const raw = example<Snapshot>('**F1 — fixture contextual operations:**')
-  const replay = example<Snapshot>('**R1 — real Oshxona replay')
+  const venue = contractExample('## 4. Venue layout files') as VenueLayout
+  const raw = contractExample('**F1 — fixture contextual operations:**') as Snapshot
+  const replay = contractExample('**R1 — real Oshxona replay') as Snapshot
   const before: Snapshot = {
     ...raw, revision: 1, tasks: [], waiting_parties: [],
     dispatch_hold: { hold: true, reason: 'Start of shift hold' },

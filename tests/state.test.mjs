@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { updateView, initialView } from '../src/state.ts'
+import { contractExample } from './contract-examples.mjs'
 
 const before = {
   sessionId: 'demo', revision: 1, dispatchHeld: true,
@@ -51,13 +52,10 @@ test('a stale ranking keeps the previous follow target', () => {
 })
 
 test('projects the contract venue and F1 snapshot without inventing readiness or rank', async () => {
-  const { readFileSync } = await import('node:fs')
   const { projectSnapshot } = await import('../src/adapter.ts')
-  const document = readFileSync(new URL('../docs/05-shared-contract-draft.md', import.meta.url), 'utf8')
-  const json = section => JSON.parse(document.split(section)[1].split('```json\n')[1].split('```')[0])
-  const venue = json('## 4. Venue layout files')
-  const fixture = json('**F1 — fixture contextual operations:**')
-  const replay = json('**R1 — real Oshxona replay')
+  const venue = contractExample('## 4. Venue layout files')
+  const fixture = contractExample('**F1 — fixture contextual operations:**')
+  const replay = contractExample('**R1 — real Oshxona replay')
   const view = projectSnapshot(fixture, venue)
   assert.deepEqual(view.ranking.map(work => work.id), fixture.ranking.items.map(item => item.candidate_id))
   assert.equal(view.tables.find(table => table.id === 'tbl_01').occupancy, 'Vacant')
@@ -86,4 +84,17 @@ test('manual task selection keeps its outcome, then returns to the table or over
   assert.equal(state.mode, 'overview')
   assert.equal(state.entityId, null)
   assert.equal(state.cameraEntityId, null)
+})
+
+test('unmapped Follow returns to overview while a manual unmapped click keeps the current camera', () => {
+  let state = updateView(initialView, { type: 'snapshot', snapshot: before })
+  state = updateView(state, { type: 'follow' })
+  const unmapped = { id: 'unmapped', entityId: null, reason: 'Location unavailable.' }
+  state = updateView(state, { type: 'select', entityId: null, workId: unmapped.id })
+  assert.equal(state.cameraEntityId, 'table-2')
+  state = updateView(state, { type: 'snapshot', snapshot: { ...after, ranking: [unmapped] } })
+  state = updateView(state, { type: 'follow' })
+  assert.equal(state.cameraEntityId, null)
+  assert.equal(state.entityId, null)
+  assert.equal(state.workId, unmapped.id)
 })

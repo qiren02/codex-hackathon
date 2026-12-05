@@ -1,5 +1,6 @@
 import type { FloorSnapshot, RankedWork } from './state'
 import type { Table } from './fixture'
+import type { StaffCommand, StaffMember, StaffTask } from './StaffPanel'
 
 export type VenueLayout = {
   venue_id: string
@@ -51,6 +52,7 @@ export type Snapshot = {
     status: string
     reason: string
     hold_reason?: string | null
+    evidence_ids?: string[]
     verification?: { verdict: string; origin: string } | null
   }[]
   tables: {
@@ -98,6 +100,34 @@ export type Snapshot = {
   }
 }
 
+const object = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const records = (value: unknown, strings: string[] = [], booleans: string[] = []): boolean =>
+  Array.isArray(value) && value.every(item => object(item) &&
+    strings.every(key => typeof item[key] === 'string') &&
+    booleans.every(key => typeof item[key] === 'boolean'))
+
+export function parseSnapshot(value: unknown): Snapshot {
+  if (!object(value) || typeof value.session_id !== 'string' || typeof value.venue_id !== 'string' ||
+      typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
+      (value.mode !== 'fixture' && value.mode !== 'replay') || typeof value.video_time_s !== 'number' ||
+      !object(value.dispatch_hold) || typeof value.dispatch_hold.hold !== 'boolean' ||
+      !records(value.tables, ['table_id', 'occupancy'], ['monitored']) ||
+      !records(value.waiting_parties, ['status']) ||
+      !records(value.candidates, ['candidate_id', 'table_id', 'task_type', 'status', 'reason']) ||
+      !records(value.staff, ['staff_id', 'name', 'role'], ['checked_in', 'available']) ||
+      !records(value.tasks, ['task_id', 'table_id', 'assignee_staff_id', 'task_type', 'status', 'reason']) ||
+      (value.decisions != null && !records(value.decisions, ['decision_id', 'kind', 'choice', 'reason'])) ||
+      (value.guest_requests != null && !records(value.guest_requests, ['table_id', 'status'])) ||
+      (value.ranking !== null && (!object(value.ranking) || typeof value.ranking.status !== 'string' ||
+        !records(value.ranking.items, ['candidate_id', 'reason']))) ||
+      (object(value.owner_summary) && value.owner_summary.constraints != null &&
+        !records(value.owner_summary.constraints, ['kind']))) {
+    throw new Error('Incomplete shared snapshot.')
+  }
+  return value as unknown as Snapshot
+}
+
 const actions: Record<string, string> = {
   clear_table: 'Clear',
   readiness_check: 'Check readiness at',
@@ -118,10 +148,10 @@ export function projectSnapshot(raw: Snapshot, venue: VenueLayout): FloorSnapsho
       width: table.size.w, depth: table.size.d, rotation: table.rotation_deg * Math.PI / 180,
       readiness: reliable?.readiness === 'ready' ? 'Ready' : reliable?.readiness === 'needs_clearing' ? 'Needs clearing' : 'Not assessed',
       occupancy: unmonitored ? 'Unmonitored' : reliable?.occupancy === 'occupied' ? 'Occupied' : reliable?.occupancy === 'vacant' ? 'Vacant' : 'Unknown',
-      occupantCount: reliable?.occupant_count ?? undefined,
+        occupantCount: typeof reliable?.occupant_count === 'number' ? reliable.occupant_count : undefined,
       evidenceId: reliable?.evidence_id ?? undefined,
       evidenceCrop: reliable?.evidence_crop_url ?? undefined,
-      lastReliable: fact?.last_reliable_video_s ?? undefined,
+      lastReliable: typeof fact?.last_reliable_video_s === 'number' ? fact.last_reliable_video_s : undefined,
       stateAge: fact?.state_since_video_s == null ? undefined : Math.max(0, raw.video_time_s - fact.state_since_video_s),
       provenance: fact?.provenance,
     }
@@ -131,19 +161,31 @@ export function projectSnapshot(raw: Snapshot, venue: VenueLayout): FloorSnapsho
     const candidate = candidates.get(candidateId)
     const entityId = candidate && names.has(candidate.table_id) ? candidate.table_id : null
     const title = entityId ? `${actions[candidate?.task_type ?? ''] ?? 'Review'} ${names.get(entityId)}` : 'Review recommendation'
-    return { id: candidateId, entityId, title, reason, evidenceIds,
+    const cited = Array.isArray(evidenceIds) ? evidenceIds.filter(id => typeof id === 'string') : []
+    return { id: candidateId, entityId, title, reason, evidenceIds: cited,
       holdReason: candidate?.hold_reason, verification: candidate?.verification }
   }
 
   const ranking = raw.ranking?.items.map(item => describe(item.candidate_id, item.reason, item.evidence_ids)) ?? null
   const rankedIds = new Set(ranking?.map(work => work.id))
   const unranked = raw.candidates.filter(candidate => candidate.status === 'pending' && !rankedIds.has(candidate.candidate_id))
-    .map(candidate => describe(candidate.candidate_id, candidate.reason))
+    .map(candidate => describe(candidate.candidate_id, candidate.reason, candidate.evidence_ids))
+  const staff: StaffMember[] = raw.staff.map(member => ({
+    id: member.staff_id, name: member.name, role: member.role, checkedIn: member.checked_in,
+    available: member.available, committedTaskId: member.committed_task_id, eligibleForNewTask: member.eligible_for_new_task,
+  }))
+  const tasks: StaffTask[] = raw.tasks.map(task => ({
+    id: task.task_id, incidentId: task.incident_id, tableId: task.table_id,
+    tableLabel: names.get(task.table_id) ?? task.table_id, assigneeStaffId: task.assignee_staff_id,
+    type: task.task_type, status: task.status, reason: task.reason,
+    reportedOutcome: task.reported?.outcome, physicalOutcome: task.physical_outcome,
+    verification: task.verification,
+  }))
   return {
     sessionId: raw.session_id, revision: raw.revision, dispatchHeld: raw.dispatch_hold.hold,
     holdReason: raw.dispatch_hold.reason, waitingPartySize: raw.waiting_parties.find(party => party.status === 'waiting')?.size,
     ranking, unranked, rankingStatus: raw.ranking?.status, decidedAt: raw.ranking?.decided_at,
-    evaluatedRevision: raw.ranking?.evaluated_revision, raw, tables, venue,
+    evaluatedRevision: raw.ranking?.evaluated_revision, raw, tables, venue, staff, tasks,
   }
 }
 
@@ -185,3 +227,34 @@ export async function sendSharedCommand(path: string, sessionId: string, body: R
     return { status: 'unconfirmed', reason: 'Connection lost. Refresh state before retrying.' }
   }
 }
+
+export async function readSnapshot(signal: AbortSignal): Promise<Snapshot> {
+  return parseSnapshot(await readShared<unknown>('/state', signal))
+}
+
+export async function readEvidence(id: string, signal: AbortSignal): Promise<Evidence> {
+  const evidence = await readShared<Evidence>(`/evidence/${encodeURIComponent(id)}`, signal)
+  if (evidence.evidence_id !== id || typeof evidence.table_id !== 'string' ||
+      typeof evidence.camera_id !== 'string' || typeof evidence.video_time_s !== 'number' ||
+      typeof evidence.source_kind !== 'string') {
+    throw new Error('Evidence reference is unavailable.')
+  }
+  return evidence
+}
+
+export const evidenceCropUrl = (id: string) => `${apiBase}/evidence/${encodeURIComponent(id)}/crop.jpg`
+
+export function sendStaffAction(action: StaffCommand, sessionId: string): Promise<CommandResult> {
+  if (action.sessionId !== sessionId) return Promise.resolve({ status: 'rejected', reason: 'The session changed.' })
+  return sendSharedCommand(`/tasks/${encodeURIComponent(action.taskId)}/${action.type}`, sessionId,
+    action.type === 'ack' ? { staff_id: action.staffId } : { staff_id: action.staffId, outcome: action.outcome, note: action.note })
+}
+
+export const checkInParty = (sessionId: string, size: number) =>
+  sendSharedCommand('/host/parties', sessionId, { size, status: 'waiting', source: 'host' })
+
+export const releaseDispatch = (sessionId: string) =>
+  sendSharedCommand('/dispatch/hold', sessionId, { hold: false, reason: 'Operator released dispatch' })
+
+export const setStaffAvailability = (sessionId: string, staffId: string, available: boolean) =>
+  sendSharedCommand(`/staff/${encodeURIComponent(staffId)}/availability`, sessionId, { available })

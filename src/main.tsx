@@ -3,12 +3,14 @@ import type { ComponentRef } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { Html, OrbitControls } from '@react-three/drei'
 import { fixtureSnapshot } from './fixture'
-import { apiBase, projectSnapshot, readShared, sendSharedCommand } from './adapter'
-import type { CommandResult, Evidence, Snapshot, VenueLayout } from './adapter'
+import { apiBase, checkInParty, projectSnapshot, readEvidence, readShared, readSnapshot,
+  releaseDispatch, sendStaffAction, setStaffAvailability } from './adapter'
+import type { CommandResult, Evidence, VenueLayout } from './adapter'
 import { initialView, updateView } from './state'
 import { FloorSurface, TableFurniture } from './Furniture'
 import { StaffPanel } from './StaffPanel'
-import type { StaffActionableEvent, StaffCommand, StaffMember, StaffTask } from './StaffPanel'
+import { DecisionEvidence } from './DecisionEvidence'
+import type { StaffActionableEvent, StaffCommand } from './StaffPanel'
 import './style.css'
 
 const footage = [
@@ -70,7 +72,7 @@ function App() {
     const retired = new Set<string>()
     const poll = async () => {
       try {
-        const raw = await readShared<Snapshot>('/state', controller.signal)
+        const raw = await readSnapshot(controller.signal)
         if (retired.has(raw.session_id)) return
         if (!venue || venue.venue_id !== raw.venue_id || sessionId !== raw.session_id) {
           venue = await readShared<VenueLayout>('/venue', controller.signal)
@@ -107,23 +109,12 @@ function App() {
   const entrance = snapshot.venue?.entrance
   const sourceLabel = snapshot.raw?.mode === 'replay' ? 'CCTV replay'
     : apiBase && !snapshot.raw ? 'Waiting for shared state' : 'Simulated fixture'
-  const staff: StaffMember[] = snapshot.raw?.staff.map(member => ({
-    id: member.staff_id, name: member.name, role: member.role, checkedIn: member.checked_in,
-    available: member.available, committedTaskId: member.committed_task_id, eligibleForNewTask: member.eligible_for_new_task,
-  })) ?? []
-  const tasks: StaffTask[] = snapshot.raw?.tasks.map(task => ({
-    id: task.task_id, incidentId: task.incident_id, tableId: task.table_id,
-    tableLabel: tables.find(table => table.id === task.table_id)?.name ?? task.table_id,
-    assigneeStaffId: task.assignee_staff_id, type: task.task_type, status: task.status,
-    reason: task.reason, reportedOutcome: task.reported?.outcome, physicalOutcome: task.physical_outcome,
-  })) ?? []
+  const staff = snapshot.staff ?? []
+  const tasks = snapshot.tasks ?? []
+  const tableNames = new Map(tables.map(table => [table.id, table.name]))
   const owner = snapshot.raw?.owner_summary
   const openGuestLocations = new Set(snapshot.raw?.guest_requests?.filter(request => request.status === 'open').map(request => request.table_id))
-  async function sendStaffCommand(action: StaffCommand) {
-    if (action.sessionId !== snapshot.sessionId) return { status: 'rejected' as const, reason: 'The session changed.' }
-    return sendSharedCommand(`/tasks/${encodeURIComponent(action.taskId)}/${action.type}`, action.sessionId,
-      action.type === 'ack' ? { staff_id: action.staffId } : { staff_id: action.staffId, outcome: action.outcome, note: action.note })
-  }
+  const sendStaffCommand = (action: StaffCommand) => sendStaffAction(action, snapshot.sessionId)
   const currentCommand = command?.session === snapshot.sessionId ? command : null
   const commandStatus = currentCommand?.result
   const operatorLocked = commandStatus?.status === 'pending'
@@ -131,12 +122,12 @@ function App() {
       commandStatus.revision ?? 0, (currentCommand?.startedRevision ?? 0) + 1,
     ))
     || (commandStatus?.status === 'unconfirmed' && currentCommand?.needsRefresh === true)
-  async function runCommand(path: string, body: Record<string, unknown>) {
+  async function runCommand(submit: (sessionId: string) => Promise<CommandResult>) {
     const session = snapshot.sessionId
     if (!snapshot.raw || operatorLocked || inFlight.current === session) return
     inFlight.current = session
     setCommand({ session, startedRevision: snapshot.revision, result: { status: 'pending' } })
-    const result = await sendSharedCommand(path, session, body)
+    const result = await submit(session)
     if (inFlight.current === session) inFlight.current = null
     setCommand(previous => previous?.session === session ? { ...previous, result, needsRefresh: result.status === 'unconfirmed' } : previous)
   }
@@ -149,7 +140,7 @@ function App() {
   useEffect(() => {
     if (!evidenceId) return
     const controller = new AbortController()
-    void readShared<Evidence>(`/evidence/${encodeURIComponent(evidenceId)}`, controller.signal)
+    void readEvidence(evidenceId, controller.signal)
       .then(record => {
         if (!controller.signal.aborted && record.evidence_id === evidenceId && record.table_id === tableId) {
           setEvidence({ session: evidenceSession, record })
@@ -160,6 +151,10 @@ function App() {
   }, [evidenceId, tableId, evidenceSession])
   const selectedEvidence = evidence?.session === evidenceSession && evidence.record.evidence_id === evidenceId
     && evidence.record.table_id === tableId ? evidence.record : null
+  const unmappedFollow = view.mode === 'follow' && view.workId !== null && view.cameraEntityId === null
+  useEffect(() => {
+    if (unmappedFollow) resetCamera(version => version + 1)
+  }, [unmappedFollow])
   const cameraTable = tables.find(table => table.id === view.cameraEntityId)
   const target: [number, number, number] = cameraTable ? [cameraTable.x, 0, cameraTable.z] : [0, 0, 0]
   const home = () => { dispatch({ type: 'overview' }); resetCamera(version => version + 1) }
@@ -191,12 +186,12 @@ function App() {
             <button aria-pressed={staffVisible} onClick={() => setStaffVisible(visible => !visible)}>Staff tasks</button>
             <button onClick={() => dispatch({ type: 'follow' })} aria-pressed={view.mode === 'follow'}>Follow priority</button>
             <button className="primary" disabled={!!snapshot.waitingPartySize || !!(apiBase && !snapshot.raw) || operatorLocked || !!connectionError} onClick={() => {
-              if (apiBase) void runCommand('/host/parties', { size: 4, status: 'waiting', source: 'host' })
+              if (apiBase) void runCommand(session => checkInParty(session, 4))
               else dispatch({ type: 'snapshot', snapshot: fixtureSnapshot(snapshot.sessionId, true) })
               setAnswer('')
             }}>Check in party of four</button>
             {apiBase ? <button disabled={!snapshot.raw || !snapshot.dispatchHeld || operatorLocked || !!connectionError}
-              onClick={() => void runCommand('/dispatch/hold', { hold: false, reason: 'Operator released dispatch' })}>Release dispatch</button>
+              onClick={() => void runCommand(releaseDispatch)}>Release dispatch</button>
               : <button onClick={() => {
                 dispatch({ type: 'reset', snapshot: fixtureSnapshot(crypto.randomUUID(), false) })
                 setAnswer(''); resetCamera(version => version + 1)
@@ -237,7 +232,9 @@ function App() {
               </Canvas> : <div className="fallback"><h2>2D floor view</h2>{tables.map(table => <button key={table.id}
                 aria-pressed={view.entityId === table.id}
                 onClick={() => dispatch({ type: 'select', entityId: table.id, workId: null })}
-              >{table.name}, {table.seats} seats · {table.readiness}</button>)}</div>)}
+              >{table.name}, {table.seats} seats · {table.readiness}
+                {view.entityId === table.id && <strong className="selected-marker">Selected</strong>}
+              </button>)}</div>)}
               <button className="home" onClick={home}>Home</button>
               <span className="floor-note">Drag to rotate · Right-drag to pan · Scroll to zoom</span>
             </section>
@@ -304,12 +301,17 @@ function App() {
                 </button>)}
               {selectedTask && <>
                 <p>{selectedTask.type.replaceAll('_', ' ')} · {selectedTask.status.replaceAll('_', ' ')}</p>
+                <p>Assigned to {staff.find(member => member.id === selectedTask.assigneeStaffId)?.name ?? selectedTask.assigneeStaffId}</p>
                 <p>{selectedTask.reason}</p>
                 {selectedTask.reportedOutcome && <p>Staff report: {selectedTask.reportedOutcome.replaceAll('_', ' ')}</p>}
                 {selectedTask.physicalOutcome && <p>Physical outcome: {selectedTask.physicalOutcome.status.replaceAll('_', ' ')}
                   {selectedTask.physicalOutcome.provenance === 'simulation' && ' · simulated'}</p>}
               </>}
-              {!!decision?.evidenceIds?.length && <p>Decision evidence: {decision.evidenceIds.join(', ')}</p>}
+              {!!decision?.evidenceIds?.length && <div className="decision-evidence">
+                <p>Decision evidence: {decision.evidenceIds.join(', ')}</p>
+                {[...new Set(decision.evidenceIds)].map(id =>
+                  <DecisionEvidence key={`${snapshot.sessionId}/${id}`} id={id} tableNames={tableNames} />)}
+              </div>}
               {decision && !decision.verification && <p>Independent verification not run.</p>}
               {decision?.holdReason && <p>Hold reason: {decision.holdReason}</p>}
               {decision?.verification && <p>{decision.verification.origin === 'test_harness' ? 'Fixture verdict' : 'Evidence verdict'}: {decision.verification.verdict}</p>}
@@ -320,18 +322,17 @@ function App() {
             <StaffPanel sessionId={snapshot.sessionId} revision={snapshot.revision} refreshVersion={refreshVersion}
               staff={staff} tasks={tasks} sendCommand={apiBase && snapshot.raw && !connectionError ? sendStaffCommand : undefined}
               onActionable={setDelivery} />
-            {tasks.filter(task => task.type === 'clear_table').map(task => {
-              const record = snapshot.raw?.tasks.find(rawTask => rawTask.task_id === task.id)
-              return <p key={task.id}>{task.tableLabel} · {record?.verification ?
-                `${record.verification.origin === 'test_harness' ? 'Simulated verification' : 'Evidence verification'}: ${record.verification.verdict}`
-                : 'Independent verification not run'}{record?.physical_outcome?.evidence_id && ` · Outcome evidence ${record.physical_outcome.evidence_id}`}</p>
-            })}
+            {tasks.filter(task => task.type === 'clear_table').map(task =>
+              <p key={task.id}>{task.tableLabel} · {task.verification ?
+                `${task.verification.origin === 'test_harness' ? 'Simulated verification' : 'Evidence verification'}: ${task.verification.verdict}`
+                : 'Independent verification not run'}{task.physicalOutcome?.evidence_id && ` · Outcome evidence ${task.physicalOutcome.evidence_id}`}</p>
+            )}
             {staff.map(member => <p key={member.id}>{member.name} · {member.committedTaskId ? 'Committed' :
               member.eligibleForNewTask ? 'Eligible for new work' : member.checkedIn ? 'Unavailable for new work' : 'Checked out'}</p>)}
             {delivery?.sessionId === snapshot.sessionId && <p>First actionable render: {delivery.renderedAt} · {delivery.taskId}</p>}
             {staff.filter(member => member.checkedIn && !member.committedTaskId).map(member =>
               <button key={member.id} disabled={operatorLocked || !!connectionError}
-                onClick={() => void runCommand(`/staff/${encodeURIComponent(member.id)}/availability`, { available: !member.available })}>
+                onClick={() => void runCommand(session => setStaffAvailability(session, member.id, !member.available))}>
                 {member.available ? 'Mark unavailable' : 'Mark available'} · {member.name}
               </button>)}
           </section>
@@ -342,7 +343,7 @@ function App() {
             {owner?.window && <p>Source time {owner.window.from_video_s}–{owner.window.to_video_s} s</p>}
             {owner?.coverage != null && <details><summary>Observation coverage</summary><pre>{JSON.stringify(owner.coverage, null, 2)}</pre></details>}
             {owner?.constraints?.map((constraint, index) => <p key={index}>{constraint.kind.replaceAll('_', ' ')}
-              {constraint.evidence_ids.length > 0 && ` · Evidence ${constraint.evidence_ids.join(', ')}`}</p>)}
+              {!!constraint.evidence_ids?.length && ` · Evidence ${constraint.evidence_ids.join(', ')}`}</p>)}
           </section>
           </div>
         </div>

@@ -22,9 +22,11 @@ export type StaffTask = {
   status: 'assigned' | 'acknowledged' | 'reported_done' | 'completed' | 'resolved' | 'unresolved'
   reason: string
   reportedOutcome?: StaffOutcome | null
+  verification?: { verdict: string; origin: string } | null
   physicalOutcome?: {
     status: 'pending' | 'resolved' | 'unresolved' | 'not_applicable'
     provenance?: 'observed' | 'simulation' | null
+    evidence_id?: string | null
   } | null
 }
 
@@ -105,6 +107,12 @@ type Attempt = {
   result: StaffCommandResult | { status: 'pending' }
 }
 
+function attemptBlocks(attempt: Attempt | undefined, status: StaffTask['status'], refreshVersion: number) {
+  if (attempt?.taskStatus !== status) return false
+  return attempt.result.status === 'pending' || attempt.result.status === 'accepted' ||
+    (attempt.result.status === 'unconfirmed' && attempt.refreshVersion === refreshVersion)
+}
+
 function feedback(result: Attempt['result']) {
   switch (result.status) {
     case 'pending': return 'Sending command…'
@@ -131,8 +139,7 @@ function TaskCard({ task, assignee, sessionId, revision, refreshVersion, hidden,
   const [note, setNote] = useState('')
   const firstControl = useRef<HTMLButtonElement>(null)
   const phaseAttempt = attempt?.taskStatus === task.status ? attempt.result : undefined
-  const pending = phaseAttempt?.status === 'pending' || phaseAttempt?.status === 'accepted'
-    || (phaseAttempt?.status === 'unconfirmed' && attempt?.refreshVersion === refreshVersion)
+  const pending = attemptBlocks(attempt, task.status, refreshVersion)
   const active = task.status === 'assigned' || task.status === 'acknowledged'
   const enabled = !!sendCommand && assignee?.checkedIn === true && !pending
 
@@ -168,12 +175,8 @@ function TaskCard({ task, assignee, sessionId, revision, refreshVersion, hidden,
   }, [enabled, onActionable, revision, sessionId, task.id, task.incidentId, task.assigneeStaffId, task.status])
 
   async function submit(action: TaskAction) {
-    const previous = latestAttempt.current
-    if (!sendCommand || !assignee?.checkedIn || !active || (
-      previous?.taskStatus === task.status &&
-      (previous.result.status === 'pending' || previous.result.status === 'accepted' ||
-        (previous.result.status === 'unconfirmed' && previous.refreshVersion === refreshVersion))
-    )) return
+    if (!sendCommand || !assignee?.checkedIn || !active ||
+        attemptBlocks(latestAttempt.current, task.status, refreshVersion)) return
 
     const submission: Attempt = { taskStatus: task.status, result: { status: 'pending' } }
     latestAttempt.current = submission

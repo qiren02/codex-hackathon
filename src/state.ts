@@ -1,5 +1,6 @@
 import type { Snapshot, VenueLayout } from './adapter'
 import type { Table } from './fixture'
+import type { StaffMember, StaffTask } from './StaffPanel'
 
 export type RankedWork = {
   id: string
@@ -19,6 +20,8 @@ export type FloorSnapshot = {
   rankingStatus?: 'current' | 'stale' | 'pending' | 'held' | 'unavailable'
   decidedAt?: string
   evaluatedRevision?: number
+  staff?: StaffMember[]
+  tasks?: StaffTask[]
   raw?: Snapshot
   tables?: Table[]
   venue?: VenueLayout
@@ -46,7 +49,7 @@ function follow(view: View): View {
   }
   const first = view.snapshot?.ranking?.[0]
   return { ...view, mode: 'follow', workId: first?.id ?? null, taskId: null, entityId: first?.entityId ?? null,
-    cameraEntityId: first ? first.entityId ?? view.cameraEntityId : null }
+    cameraEntityId: first?.entityId ?? null }
 }
 
 export function updateView(view: View, action: Action): View {
