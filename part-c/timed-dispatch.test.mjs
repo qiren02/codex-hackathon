@@ -6,6 +6,7 @@ import { createPartCWorker } from './operations.mjs';
 import { fixtureInputs, world } from './fixture/inputs.mjs';
 import { createFixture } from './fixture/service.mjs';
 import { staffRows } from './fixture/surface.mjs';
+import { createModel } from './openai-decisions.mjs';
 import { scriptedModel } from './runtime.mjs';
 import { timedDispatch } from './timed-dispatch.mjs';
 import { OperationsWorker } from './worker.mjs';
@@ -40,6 +41,22 @@ async function run(worker) {
   await worker.poll();
   await worker.idle();
 }
+
+test('an unlisted Decisions answer is audited and cannot dispatch a readiness check', async () => {
+  const {client, worker} = await setup();
+  const model = createModel({env: {OPENAI_API_KEY: 'fixture-key'}, fetchImpl: async () => Response.json({
+    answers: [{type: 'choice', name: 'next_action', choice: 'clear_table', details: 'private diagnostic'}],
+  })});
+  await run(worker({model}));
+
+  const state = await client.state();
+  const [decision] = state.decisions;
+  assert.equal(decision.status, 'invalid');
+  assert.equal(decision.model_output.raw_choice, 'clear_table');
+  assert.deepEqual(decision.model_output.raw_response, {choice: 'clear_table', source: 'openai_decisions'});
+  assert.equal(state.candidates.length, 0);
+  assert.equal(state.tasks.length, 0);
+});
 
 test('a fresh supported choice reserves one server for a neutral readiness check', async () => {
   const { client, cue, worker, advance } = await setup();
