@@ -12,9 +12,9 @@ from fastapi.responses import JSONResponse, Response
 from .evidence import register_evidence
 from .operations import register_operations
 from .owner_summary import record_owner_summary
-from .perception import check_feed_wall_time, observe, projected_state
+from .perception import check_feed_wall_time, feed_wall_status, observe, projected_state
 
-from .state import Rejected, Store, new_session, utc_now
+from .state import AssignmentRejected, Rejected, Store, new_session, utc_now
 from .timed_readiness import register_timed_readiness
 from .world import dispatch_hold, party_input, staff_available, staff_checkin
 
@@ -220,6 +220,12 @@ def maintain_world(app, tx):
         hook(tx)
 
 
+def validate_assignment_feed(tx, now):
+    if feed_wall_status(tx, now) != "playing":
+        reason = "invalidated" if tx.assignment_deadline is not None else "evidence_not_current"
+        raise AssignmentRejected(reason)
+
+
 def valid_command_id(command_id):
     return isinstance(command_id, str) and command_id.startswith("cmd_") and len(command_id) > 4
 
@@ -252,13 +258,16 @@ def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=N
             if maintain:
                 maintain_world(app, tx)
             try:
-                with tx.command():
+                with tx.command(validate_assignment=validate_assignment_feed):
                     result = handler(tx, body, **request.path_params)
                     if maintain:
                         for hook in app.state.world_hooks:
                             hook(tx)
                     return record_result(tx, command_id, alias_id, 200, result)
             except Rejected as error:
+                if isinstance(error, AssignmentRejected):
+                    tx.now = tx.clock()
+                    maintain_world(app, tx)
                 event_actor, event_provenance = actor, provenance
                 if actor == "perception" and (body.get("actor"), body.get("provenance")) == ("fixture", "simulation"):
                     event_actor, event_provenance = "fixture", "simulation"

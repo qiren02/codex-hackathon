@@ -1,4 +1,9 @@
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
+from threading import Event
+from time import monotonic
 from uuid import uuid4
 
 import pytest
@@ -62,7 +67,9 @@ def prepare_replay_cue(service, *, timings=None):
 def timed_decision(service, cue, body, *, choice="check_readiness", decision_id=None, status="ok"):
     decision_id = decision_id or f"dec_{uuid4().hex}"
     table = body["table_id"]
-    deps = {"table_rev": service.deps(table)["table_rev"]}
+    deps = service.deps(table)
+    if cue["incident_id"] is not None:
+        deps = {"table_rev": deps["table_rev"]}
     service.decision(decision_id, deps, kind="timed_check", choice=choice, status=status,
                      incident_id=cue["incident_id"], evidence_ids=[body["evidence_id"]])
     return {"proposal_id": f"prop_{uuid4().hex}", "task_type": "readiness_check", "table_id": table,
@@ -297,6 +304,220 @@ def test_timed_assignment_checks_wall_deadline_after_policy(tmp_path, wall_clock
         assert datetime.fromisoformat(assignment["committed_at"]) == received_at + timedelta(seconds=delay)
         assert assignment["payload"]["committed_at"] == assignment["committed_at"]
         assert datetime.fromisoformat(state["tasks"][0]["assigned_at"]) == received_at + timedelta(seconds=delay)
+
+
+def prepare_almost_expired_action(service, wall_clock):
+    cue, body = start_cue(service)
+    for video_time in (8, 9):
+        wall_clock.advance(7)
+        heartbeat(service, video_time, speed=0.25)
+    action = timed_decision(service, cue, body)
+    wall_clock.advance(5.5)
+    return action
+
+
+def test_timed_assignment_cannot_commit_when_snapshot_write_consumes_deadline(tmp_path, wall_clock, monkeypatch):
+    path = tmp_path / "state.sqlite3"
+    root = tmp_path / "evidence"
+    app = create_app(path, clock=wall_clock, evidence_root=root)
+    with TestClient(app) as client:
+        service = Service(client, root)
+        action = prepare_almost_expired_action(service, wall_clock)
+        received_at = wall_clock.now
+
+        open_db = app.state.store.open
+
+        def open_with_test_clock():
+            db = open_db()
+            db.create_function("advance_clock", 1, wall_clock.advance)
+            return db
+
+        monkeypatch.setattr(app.state.store, "open", open_with_test_clock)
+        with closing(open_with_test_clock()) as db:
+            db.execute("""
+                CREATE TRIGGER delay_assignment_snapshot AFTER UPDATE ON sessions
+                WHEN json_array_length(json_extract(NEW.state, '$.tasks')) > 0
+                BEGIN SELECT advance_clock(1); END
+            """)
+
+        request = {"command_id": "cmd_assignment", **action}
+        result = service.write("/actions", expected=422, **request)
+        assert result["reasons"] == ["expired"]
+        assert service.write("/actions", expected=422, **request) == result
+        assert service.write("/actions", expected=422, **action) == result
+        snapshot = service.state()
+        assert snapshot["revision"] == result["revision"]
+        assert snapshot["feed"]["status"] == "playing"
+        assert snapshot["incidents"][0]["status"] == "expired"
+        assert snapshot["decisions"][0]["commit_result"] is None
+        assert snapshot["candidates"] == snapshot["tasks"] == []
+        assert snapshot["staff"][0]["committed_task_id"] is None
+        relevant = [event for event in events(service) if event["type"] in (
+            "incident_expired", "candidate_proposed", "task_assigned", "proposal_rejected",
+        )]
+        assert [event["type"] for event in relevant] == ["incident_expired", "proposal_rejected"]
+        assert datetime.fromisoformat(relevant[-1]["received_at"]) == received_at
+        assert datetime.fromisoformat(relevant[-1]["committed_at"]) == wall_clock.now
+
+
+def test_timed_assignment_cannot_commit_after_waiting_for_sqlite_reader(tmp_path, wall_clock, monkeypatch):
+    path = tmp_path / "state.sqlite3"
+    root = tmp_path / "evidence"
+    app = create_app(path, clock=wall_clock, evidence_root=root)
+    with TestClient(app) as client:
+        service = Service(client, root)
+        action = prepare_almost_expired_action(service, wall_clock)
+        writing = Event()
+        open_db = app.state.store.open
+
+        def observe_transaction_start(sql):
+            if sql.startswith("BEGIN "):
+                writing.set()
+
+        def open_with_trace():
+            db = open_db()
+            db.set_trace_callback(observe_transaction_start)
+            return db
+
+        monkeypatch.setattr(app.state.store, "open", open_with_trace)
+        with ThreadPoolExecutor(max_workers=1) as pool, closing(sqlite3.connect(path)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT state FROM sessions").fetchall()
+            request = {"command_id": "cmd_assignment", "session_id": service.session_id, **action}
+            response = pool.submit(client.post, "/actions", json=request)
+            try:
+                assert writing.wait(timeout=5)
+                with closing(sqlite3.connect(path, timeout=0)) as probe:
+                    # A pending writer prevents new readers while it waits for the old reader.
+                    wait_until = monotonic() + 5
+                    while monotonic() < wait_until:
+                        try:
+                            probe.execute("SELECT state FROM sessions").fetchall()
+                        except sqlite3.OperationalError as error:
+                            assert error.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                            break
+                    else:
+                        pytest.fail("writer did not try to acquire the commit lock")
+                wall_clock.advance(1)
+            finally:
+                reader.rollback()
+            rejected = response.result(timeout=5)
+
+        assert rejected.status_code == 422, rejected.json()
+        assert rejected.json()["reasons"] == ["expired"]
+        assert service.state()["tasks"] == []
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_assignment_rechecks_feed_after_policy(tmp_path, wall_clock, pending):
+    class SlowPolicy:
+        def can_propose(self, context):
+            return []
+
+        def can_assign(self, context):
+            wall_clock.advance(6)
+            return []
+
+    root = tmp_path / "evidence"
+    app = create_app(tmp_path / "state.sqlite3", clock=wall_clock, evidence_root=root,
+                     operation_policy=SlowPolicy())
+    with TestClient(app) as client:
+        service = Service(client, root)
+        body = prepare_replay_cue(service)
+        cue = service.write("/observations", **body)
+        service.write("/observations", actor="perception", provenance="observed", kind="heartbeat",
+                      segment_id="seg_1", frame_index=240, video_time_s=8, playback="playing", playback_speed=1)
+        action = timed_decision(service, cue, body)
+        route = "/actions"
+        if pending:
+            del action["assignee_staff_id"]
+            candidate = service.write(route, **action)
+            route = f"/candidates/{candidate['candidate_id']}/assign"
+            action = {"decision_id": action["decision_id"], "depends_on": action["depends_on"], "staff_id": STAFF}
+
+        request = {"command_id": "cmd_assignment", **action}
+        result = service.write(route, expected=422, **request)
+        assert result["reasons"] == ["invalidated"]
+        assert service.write(route, expected=422, **request) == result
+        snapshot = service.state()
+        assert snapshot["revision"] == result["revision"]
+        assert snapshot["feed"]["status"] == "frozen"
+        assert snapshot["incidents"][0]["status"] == "invalidated"
+        assert snapshot["tasks"] == []
+        assert snapshot["staff"][0]["committed_task_id"] is None
+        assert [candidate["status"] for candidate in snapshot["candidates"]] == (["cancelled"] if pending else [])
+        rejection = "assign_rejected" if pending else "proposal_rejected"
+        log = events(service)
+        assert not any(event["type"] == "task_assigned" for event in log)
+        assert [event["type"] for event in log if event["type"] in (
+            "feed_status_changed", "likely_departure_invalidated", rejection,
+        )] == ["feed_status_changed", "likely_departure_invalidated", rejection]
+
+
+def test_readiness_off_preserves_known_tabletop_obstruction(tmp_path, wall_clock):
+    class AllowReadinessPolicy:
+        def can_propose(self, context):
+            return []
+
+        def can_assign(self, context):
+            return []
+
+    root = tmp_path / "evidence"
+    app = create_app(tmp_path / "state.sqlite3", clock=wall_clock, evidence_root=root,
+                     operation_policy=AllowReadinessPolicy())
+    with TestClient(app) as client:
+        service = Service(client, root)
+        service.start(mode="replay", replay_id="oshxona_202812", initial_dispatch_hold=False)
+        service.write("/staff/checkins", staff_id=STAFF, name="Aisha", role="server", status="in")
+        observation = {"actor": "perception", "provenance": "observed", "kind": "table_observation",
+                       "table_id": REPLAY_TABLE, "occupancy": "vacant", "occupant_count": 0,
+                       "confidence": 0.95}
+        evidence = service.evidence(REPLAY_TABLE, 12, source_kind="camera_real")
+        service.write("/observations", **observation, video_time_s=12, evidence_id=evidence,
+                      reason="tabletop_blocked", readiness="unknown")
+        no_incident = {"incident_id": None}
+        blocked = timed_decision(service, no_incident, {**observation, "evidence_id": evidence})
+        assert service.write("/actions", expected=422, **blocked)["reasons"] == ["evidence_not_current"]
+        snapshot = service.state()
+        table = next(table for table in snapshot["tables"] if table["table_id"] == REPLAY_TABLE)
+        assert (table["readiness"], table["reason"]) == ("unknown", "tabletop_blocked")
+        assert snapshot["candidates"] == snapshot["tasks"] == []
+
+        evidence = service.evidence(REPLAY_TABLE, 13, source_kind="camera_real")
+        service.write("/observations", **observation, video_time_s=13, evidence_id=evidence,
+                      reason="tabletop_clear", readiness="ready")
+        cleared = service.state()
+        table = next(table for table in cleared["tables"] if table["table_id"] == REPLAY_TABLE)
+        assert (table["readiness"], table["reason"]) == ("unknown", "readiness_not_assessed")
+        allowed = timed_decision(service, no_incident, {**observation, "evidence_id": evidence})
+        assert service.write("/actions", **allowed)["result"] == "assigned"
+
+
+@pytest.mark.parametrize("policy_result,reason", [
+    ("ok", None), (["evidence_not_current"], "evidence_not_current"), ("OK", "policy_unavailable"),
+])
+def test_configured_policy_accepts_contract_success_or_rejection(tmp_path, wall_clock, policy_result, reason):
+    class Policy:
+        def can_propose(self, context):
+            return policy_result
+
+        def can_assign(self, context):
+            return policy_result
+
+    root = tmp_path / "evidence"
+    app = create_app(tmp_path / "state.sqlite3", clock=wall_clock, evidence_root=root, operation_policy=Policy())
+    with TestClient(app) as client:
+        service = Service(client, root)
+        body = prepare_replay_cue(service)
+        cue = service.write("/observations", **body)
+        action = timed_decision(service, cue, body)
+        if reason:
+            assert service.write("/actions", expected=422, **action)["reasons"] == [reason]
+            assert service.state()["tasks"] == []
+        else:
+            assignment = service.write("/actions", **action)
+            assert assignment["result"] == "assigned"
+            assert service.state()["staff"][0]["committed_task_id"] == assignment["task_id"]
 
 
 @pytest.mark.parametrize("detections", [

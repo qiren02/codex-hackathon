@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
@@ -23,6 +24,10 @@ class Rejected(Exception):
         self.reasons = list(reasons)
         self.event = event
         self.payload = payload
+
+
+class AssignmentRejected(Rejected):
+    """The clock advanced past an assignment gate during the transaction."""
 
 
 class Store:
@@ -84,13 +89,16 @@ class Store:
     @contextmanager
     def transaction(self, *, received_at=None):
         with self.lock, self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+            # In rollback-journal mode, acquire the lock needed to commit before
+            # reading state. A reader must not delay an already-validated assignment.
+            db.execute("BEGIN EXCLUSIVE")
             row = db.execute("SELECT * FROM sessions ORDER BY sequence DESC LIMIT 1").fetchone()
             tx = Transaction(db, self.clock, row, received_at=received_at)
             try:
                 yield tx
-                tx.commit()
-                db.commit()
+                if db.in_transaction:
+                    tx.persist()
+                    db.commit()
             except BaseException:
                 db.rollback()
                 raise
@@ -102,6 +110,7 @@ class Transaction:
         self.clock = clock
         self.now = clock()
         self.received_at = self.now if received_at is None else received_at
+        self.assignment_pending = False
         self.assignment_deadline = None
         self.state = json.loads(row["state"]) if row else None
         self.runtime = json.loads(row["runtime"]) if row else {}
@@ -199,31 +208,36 @@ class Transaction:
     def check_assignment_deadline(self):
         now = self.clock()
         if self.assignment_deadline is not None and now >= self.assignment_deadline:
-            raise Rejected("expired")
+            raise AssignmentRejected("expired")
         return now
 
     @contextmanager
-    def command(self):
+    def command(self, *, validate_assignment):
         state = json.dumps(self.state)
         runtime = json.dumps(self.runtime)
-        previous_event_count = len(self.events)
+        events = deepcopy(self.events)
         changed = self.changed
         self.db.execute("SAVEPOINT command")
         try:
             yield
-            if self.assignment_deadline is not None:
-                # A late assignment must roll back its task, staff, and response together.
-                self.flush_events()
+            if self.assignment_pending:
+                # Keep all writes provisional until the final check, so a late
+                # assignment can roll back the snapshot, audit events and response.
+                self.persist()
+                validate_assignment(self, self.check_assignment_deadline())
+                self.db.commit()
         except Rejected:
             self.db.execute("ROLLBACK TO command")
             self.state = json.loads(state)
             self.runtime = json.loads(runtime)
-            del self.events[previous_event_count:]
+            self.events = events
             self.changed = changed
             raise
         finally:
+            self.assignment_pending = False
             self.assignment_deadline = None
-            self.db.execute("RELEASE command")
+            if self.db.in_transaction:
+                self.db.execute("RELEASE command")
 
     def evidence_record(self, evidence_id):
         return self.db.execute(
@@ -266,7 +280,7 @@ class Transaction:
         )
         return [json.loads(row["event"]) for row in rows]
 
-    def commit(self):
+    def persist(self):
         if not self.dirty or self.state is None:
             return
         self.state["revision"] = self.revision
@@ -290,7 +304,7 @@ class Transaction:
         last = self.db.execute(
             "SELECT COALESCE(MAX(cursor), 0) FROM events WHERE session_id=?", (self.session_id,)
         ).fetchone()[0]
-        committed_at = timestamp(self.check_assignment_deadline())
+        committed_at = timestamp(self.clock())
         received_at = timestamp(self.received_at)
         for cursor, event in enumerate(uncommitted, start=last + 1):
             if event.pop("include_commit_time"):

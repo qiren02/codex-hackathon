@@ -87,24 +87,26 @@ def check_table_freshness(tx):
             unknown_table(tx, table, "stale")
 
 
-def check_feed_wall_time(tx):
-    if tx.state is None:
-        return
+def feed_wall_status(tx, now):
     feed = tx.state["feed"]
     if feed["status"] == "ended":
-        return
+        return "ended"
     last_contact = feed["worker_heartbeat_at"] or tx.runtime["started_at"]
-    if seconds_since(tx.now, last_contact) >= 10:
-        set_feed_status(tx, "worker_down")
-        return
+    if seconds_since(now, last_contact) >= 10:
+        return "worker_down"
     if tx.runtime.get("playback", "playing") == "paused":
-        set_feed_status(tx, "paused")
-        return
+        return "paused"
     last_frame_change = tx.runtime["last_frame_change_at"] or tx.runtime["playing_since"]
     # Frames from before a pause or a playback-speed change do not spend the new window.
     last_activity = max(datetime.fromisoformat(last_frame_change), datetime.fromisoformat(tx.runtime["playing_since"]))
-    if feed["worker_heartbeat_at"] and (tx.now - last_activity).total_seconds() >= 5 / feed["playback_speed"]:
-        set_feed_status(tx, "frozen")
+    if feed["worker_heartbeat_at"] and (now - last_activity).total_seconds() >= 5 / feed["playback_speed"]:
+        return "frozen"
+    return feed["status"]
+
+
+def check_feed_wall_time(tx):
+    if tx.state is not None:
+        set_feed_status(tx, feed_wall_status(tx, tx.now))
 
 
 def projected_state(tx):
@@ -304,7 +306,7 @@ def table_observation(tx, body):
         readiness = "unknown"
     if tx.state["mode"] == "replay" and tx.runtime["camera"]["readiness_mode"] == "off":
         readiness = None if occupancy == "occupied" and readiness is None else "unknown"
-        if occupancy == "vacant" or (occupancy == "occupied" and reason in (
+        if (occupancy == "vacant" and reason != "tabletop_blocked") or (occupancy == "occupied" and reason in (
             "tabletop_clear", "dishes_detected", "dishes_unsure",
         )):
             reason = "readiness_not_assessed"

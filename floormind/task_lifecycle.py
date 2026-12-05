@@ -76,6 +76,7 @@ def commit_assignment(tx, candidate, decision, staff, baseline, *, assigned_at=N
     staff.update(committed_task_id=task_id, eligible_for_new_task=False)
     decision["commit_result"] = "assigned"
     tx.emit("task_assigned", "agent", task["provenance"], task.copy(), include_commit_time=True)
+    tx.assignment_pending = True
     tx.bump("candidate_rev")
     tx.bump("staff_rev")
     return {"result": "assigned", "candidate_id": candidate_id, "task_id": task_id}

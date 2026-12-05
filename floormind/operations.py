@@ -47,6 +47,8 @@ def call_policy(tx, policy, operation, **context):
     if fn is None:
         raise Rejected("policy_unavailable")
     result = fn(deepcopy({"mode": tx.state["mode"], "video_time_s": tx.state["video_time_s"], **context}))
+    if isinstance(result, str) and result == "ok":
+        return
     if not isinstance(result, (tuple, list)) or not all(description(reason) for reason in result):
         raise Rejected("policy_unavailable")
     if result:
