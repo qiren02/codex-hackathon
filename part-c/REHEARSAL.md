@@ -19,7 +19,7 @@ node --test part-c/*.test.mjs part-c/fixture/*.test.mjs
 node part-c/fixture/rehearsal.mjs
 ```
 
-At code revision `961eede`, the suite passed all 68 tests and the rehearsal exited successfully. The supported T1 fixture had one model call and one assignment. Cue to commit was 2 ms in this single in-process sample. The wait had one model call and zero assignments. Reset underway and blocked visibility each made zero timed model calls. The rehearsal emits revision, labels, raw choices, gate results and timing as JSON. The O1 fixture uses a provisional threshold of three evidenced waiting parties and at least 25% of the source window covered. The fixture service uses the contract's proposed 20-second assignment deadline.
+At code revision `ca87eb2`, the suite passed all 69 tests and the rehearsal exited successfully. The supported T1 fixture had one model call and one assignment. Cue to commit was 3 ms in this single in-process sample. The wait had one model call and zero assignments. Reset underway and blocked visibility each made zero timed model calls. The rehearsal emits revision, labels, raw choices, gate results and timing as JSON. The O1 fixture uses a provisional threshold of three evidenced waiting parties and at least 25% of the source window covered. The fixture service uses the contract's proposed 20-second assignment deadline.
 
 ## Verification still open
 
