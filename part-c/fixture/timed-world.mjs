@@ -14,13 +14,6 @@ export async function startTimedWorld(client, label, {available = true, resetUnd
   };
 }
 
-export async function readHistory(client, sessionId) {
-  const history = [];
-  let cursor = 0;
-  while (true) {
-    const {events} = await client.events(sessionId, cursor);
-    history.push(...events);
-    if (events.length < 100) return history;
-    cursor = events.at(-1).cursor;
-  }
+export function readHistory(client, sessionId) {
+  return client.history(sessionId);
 }
