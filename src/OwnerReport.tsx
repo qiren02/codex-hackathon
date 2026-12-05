@@ -52,10 +52,9 @@ function ObservedPeak() {
   </section>
 }
 
-function describeTable(table: Table, monitored: boolean | undefined) {
-  if (monitored === false || table.occupancy === 'Unmonitored') return { tone: 'unknown', label: 'Unmonitored' }
+function describeTable(table: Table) {
   if (table.observationState === 'stale') return { tone: 'unknown', label: 'Observation stale' }
-  if (table.occupancy === 'Unknown') return { tone: 'unknown', label: 'Occupancy unknown' }
+  if (table.occupancy === 'Unknown' || table.occupancy === 'Unmonitored') return { tone: 'unknown', label: 'Occupancy unknown' }
   if (table.occupancy === 'Occupied') return { tone: 'occupied', label: 'Occupied' }
   if (table.clearingUnderway) return { tone: 'attention', label: 'Vacant · clearing underway' }
   if (table.readiness === 'Ready') return { tone: 'ready', label: 'Vacant · ready' }
@@ -68,9 +67,7 @@ function CurrentFloor({ snapshot, sourceLabel, connectionError }: {
 }) {
   const raw = snapshot.raw
   const tables = snapshot.tables ?? []
-  const monitored = new Map(raw?.tables.map(table => [table.table_id, table.monitored]))
-  const known = tables.filter(table => monitored.get(table.id) !== false &&
-    (table.occupancy === 'Occupied' || table.occupancy === 'Vacant'))
+  const known = tables.filter(table => table.occupancy === 'Occupied' || table.occupancy === 'Vacant')
   const occupied = known.filter(table => table.occupancy === 'Occupied').length
   const ready = known.filter(table => table.occupancy === 'Vacant' && table.readiness === 'Ready' && !table.clearingUnderway).length
   const needsClearing = known.filter(table => table.occupancy === 'Vacant' && table.readiness === 'Needs clearing').length
@@ -113,8 +110,13 @@ function CurrentFloor({ snapshot, sourceLabel, connectionError }: {
           <h3>Table status</h3>
           {tables.length ? <ul className="report-table-strip">
             {tables.map(table => {
-              const { tone, label } = describeTable(table, monitored.get(table.id))
-              return <li key={table.id} data-tone={tone}><strong>{table.name}</strong><span>{label}</span></li>
+              const { tone, label } = describeTable(table)
+              return <li key={table.id} data-tone={tone}>
+                <strong>{table.name}</strong>
+                <span>{label}
+                  {table.occupancy === 'Unmonitored' && <><br />Outside camera coverage</>}
+                </span>
+              </li>
             })}
           </ul> : <p>No tables are listed for this venue.</p>}
         </article>

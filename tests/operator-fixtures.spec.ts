@@ -250,6 +250,25 @@ test('Ben availability waits for the snapshot and preserves the committed T2 ass
   expect(posts).toHaveLength(1)
 })
 
+test('owner report counts simulated table facts and labels replay camera coverage', async ({ page }) => {
+  let state = f1
+  await connect(page, () => state)
+  await page.getByRole('button', { name: 'Owner Report' }).click()
+  const snapshot = page.getByRole('region', { name: 'Current floor snapshot' })
+  const ready = snapshot.getByRole('article').filter({ hasText: 'Ready to seat' }).locator('strong')
+  const table4 = snapshot.getByRole('listitem').filter({ hasText: 'T4' })
+
+  await expect(snapshot.getByText('0 occupied · 4 of 4 tables have known occupancy')).toBeVisible()
+  await expect(ready).toHaveText('1 of 4')
+  await expect(table4).toContainText('Vacant · ready')
+
+  state = r1
+  await expect(snapshot.getByText('1 occupied · 1 of 4 tables have known occupancy')).toBeVisible()
+  await expect(ready).toHaveText('0 of 1')
+  await expect(table4).toContainText('Occupancy unknown')
+  await expect(table4).toContainText('Outside camera coverage')
+})
+
 test('owner summary renders supplied window, limits, and constraint evidence', async ({ page }) => {
   let state = f1
   const posts = await connect(page, () => state)

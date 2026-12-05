@@ -91,7 +91,7 @@ test('owner report shows the supplied observation and follows fixture changes on
   await expect(peak.getByText('Illustrative occupancy')).toBeVisible()
   const snapshot = page.getByRole('region', { name: 'Current floor snapshot' })
   await expect(snapshot.getByText('0 occupied · 2 of 3 tables have known occupancy')).toBeVisible()
-  await expect(snapshot.getByRole('listitem').filter({ hasText: 'Table 06' })).toContainText('Unmonitored')
+  await expect(snapshot.getByRole('listitem').filter({ hasText: 'Table 06' })).toContainText('Occupancy unknown')
   await expect(snapshot.getByText('Clear Table 02.')).toBeVisible()
   await page.getByRole('link', { name: 'Owner metrics' }).click()
   await expect(page.getByRole('heading', { name: 'Guest wait time' })).toBeVisible()
