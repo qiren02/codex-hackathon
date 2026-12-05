@@ -10,10 +10,12 @@ export class StateHttpError extends Error {
 export class StateClient {
   #baseUrl;
   #fetch;
+  #timeoutMs;
 
-  constructor(baseUrl, { fetchImpl = fetch } = {}) {
+  constructor(baseUrl, { fetchImpl = fetch, timeoutMs = 5000 } = {}) {
     this.#baseUrl = baseUrl;
     this.#fetch = fetchImpl;
+    this.#timeoutMs = timeoutMs;
   }
 
   state() {
@@ -37,7 +39,9 @@ export class StateClient {
   }
 
   async #request(method, path, options) {
-    const response = await this.#fetch(new URL(path, this.#baseUrl), { method, ...options });
+    const timeout = AbortSignal.timeout(this.#timeoutMs);
+    const signal = options?.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+    const response = await this.#fetch(new URL(path, this.#baseUrl), { method, ...options, signal });
     const text = await response.text();
     let body = null;
     if (text) {
