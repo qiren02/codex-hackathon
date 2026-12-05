@@ -12,7 +12,10 @@ const model = await approvedModel();
 const {createPartCWorker} = await import('./operations.mjs');
 const worker = createPartCWorker({client, model});
 const lifetime = new AbortController();
-const stop = () => lifetime.abort();
+const stop = () => {
+  lifetime.abort();
+  worker.stop();
+};
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 

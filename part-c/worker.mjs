@@ -47,6 +47,7 @@ export class OperationsWorker {
   #onEvent;
   #session;
   #polling;
+  #stopped = false;
   #pending = new Set();
   #errors = [];
 
@@ -59,12 +60,18 @@ export class OperationsWorker {
   }
 
   poll() {
+    if (this.#stopped) return Promise.resolve();
     this.#polling ??= this.#poll().finally(() => { this.#polling = undefined; });
     return this.#polling;
   }
 
+  stop() {
+    this.#setSession(null);
+    this.#stopped = true;
+  }
+
   #setSession(id) {
-    if (this.#session?.id === id) return;
+    if (this.#stopped || this.#session?.id === id) return;
     this.#session?.controller.abort(new DOMException('The session changed.', 'AbortError'));
     this.#session = id ? { id, cursor: 0, decisions: new Map(), controller: new AbortController() } : undefined;
   }
@@ -99,6 +106,8 @@ export class OperationsWorker {
       if (this.#session !== session) return;
     }
 
+    if (session.controller.signal.aborted) return;
+
     for (const work of session.decisions.values()) {
       if (work.decision && !work.finished && !work.saving) {
         this.#track(() => this.#persistTimed(session, work));
@@ -109,7 +118,7 @@ export class OperationsWorker {
       if (event.cursor <= session.cursor) continue;
       session.cursor = event.cursor;
       if (event.type === 'likely_departure') this.#startTimed(session, state, event);
-      if (this.#onEvent) this.#track(() => this.#onEvent({ event, state }));
+      if (this.#onEvent) this.#track(() => this.#onEvent({ event, state, signal: session.controller.signal }));
     }
     this.#throwBackgroundError();
   }
