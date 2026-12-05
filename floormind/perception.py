@@ -283,6 +283,16 @@ def table_observation(tx, body):
     identity = json.dumps([tx.session_id, table_id, frame["frame_index"], video_time])
     event_id = f"evt_{hashlib.sha256(identity.encode()).hexdigest()[:16]}"
     changed = publish_table(tx, table, fields, body["actor"], video_time, event_id=event_id)
+    if evidence_id and readiness == "ready" and reason != "tabletop_blocked":
+        ready_evidence = tx.runtime.setdefault("ready_evidence", {})
+        previous_ready = ready_evidence.get(table_id, {})
+        ready_evidence[table_id] = {
+            ref: reading for ref, reading in previous_ready.items()
+            if reading["table_rev"] == table["table_rev"] and video_time - reading["video_time_s"] <= 15
+        }
+        ready_evidence[table_id][evidence_id] = {"table_rev": table["table_rev"], "video_time_s": video_time}
+    elif reason == "tabletop_blocked":
+        tx.runtime.get("ready_evidence", {}).pop(table_id, None)
     awaiting_outcome = any(table[key] for key in ("open_incident_ids", "open_candidate_ids", "open_task_ids"))
     if not changed and occupancy != "unknown" and evidence_id and awaiting_outcome:
         tx.emit("table_evidence_refreshed", body["actor"], body["provenance"], {
