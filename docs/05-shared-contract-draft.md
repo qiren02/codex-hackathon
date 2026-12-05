@@ -224,6 +224,7 @@ Per session: `feed.status`, `feed.last_new_frame_video_s`, `feed.last_new_frame_
 **Same-state refresh:** the worker re-sends a confident reading about every 5 s of video time.
 - If the facts are unchanged, the server updates `last_reliable_video_s` and `evidence_id`; there's no `table_rev` bump.
 - It emits **`table_evidence_refreshed` only when that table has an open incident, candidate or task awaiting an outcome**, so C can use the new evidence (e.g. to resolve). Otherwise it emits nothing, so the agent isn't re-triggered.
+- A refresh event carries the evidence reference and a `table` projection with the current facts and reliability time. For historical coverage, use the reliability timestamps supported by the event stream and count intervals beyond the freshness window as unknown. Routine refreshes may update the current snapshot without adding a historical event.
 - Late observations never overwrite newer facts. After a feed failure, a recovering table reading must come from a frame later than the last frame at invalidation. For a table that ages out while the feed is playing, the frame that triggered staleness can itself carry a new reliable reading.
 
 | Situation | Detected by | `feed.status` | Effect |
@@ -290,6 +291,8 @@ Per session: `feed.status`, `feed.last_new_frame_video_s`, `feed.last_new_frame_
 
 `depends_on` = `{ "table_rev": {"tbl_01": 3, "tbl_02": 4, "tbl_03": 1, "tbl_04": 1}, "demand_rev": 2, "staff_rev": 7, "candidate_rev": 3 }` (§10).
 
+For interoperability with the original Part C worker, the server also accepts `prp_` proposal IDs, `hold` decisions with `choice: propose`, and ranking choices of the form `order:<ordered candidate IDs>` when the order exactly matches `candidate_ids`. Decision records expose the canonical choice and the audit event retains `submitted_choice`. Ranking, evidence, and dispatch checks apply to both forms.
+
 ### Owner summary test envelope (O1)
 
 This is the implemented O1 envelope under the [shared build contract](build-contract.md). Final team sign-off remains open.
@@ -302,6 +305,8 @@ The request includes `session_id`, `command_id`, a nonempty `summary_id`, and `s
 - `next_action`, which the test publisher sets to a recommendation or `null`, and an optional `value_scenario` with `inputs`, `assumptions`, and `estimate`.
 
 An `unavailable` write can omit the remaining summary fields. Any supplied window, source, sample size, coverage, constraints, and evidence are validated as above. Report a window that was evaluated but had inadequate coverage as `insufficient_evidence`, with the measured sample size and coverage limits.
+
+For the original Part C history publisher, the service also accepts the summary with `coverage.unit: source_seconds`, bounded `known_s` and `unknown_s`, `coverage.sample_size`, `coverage.sources`, and evidence IDs in the constraints. It lifts the supplied count, sources and evidence references into the canonical snapshot while preserving the supplied coverage. An available result requires covered time, supporting evidence and sources. An insufficient-evidence result with no supplied source is labeled `unknown`.
 
 Example `POST /owner/summary` body after the F0 run. The session ID stands for the current F0 session.
 
@@ -833,7 +838,7 @@ Evidence resources for F1 (same session/venue as the snapshot):
 ```
 
 - `ranking` is `null` when unavailable; `ranking.candidate_ids: []` means "current and empty".
-- A fresh session starts with `owner_summary: {"status": "unavailable"}`. After a successful write, `GET /state` returns the latest summary exactly as supplied, excluding `session_id` and `command_id`. The `owner_summary_recorded` event has the same payload with actor `agent` and provenance `inferred`. B renders the supplied window, sample size, source, coverage, evidence, constraints, and next action when present. The table history comes from `GET /events`.
+- A fresh session starts with `owner_summary: {"status": "unavailable"}`. After a successful write, `GET /state` returns the latest summary in the canonical envelope, excluding `session_id` and `command_id`. The `owner_summary_recorded` event has the same payload with actor `agent` and provenance `inferred`. B renders the supplied window, sample size, source, coverage, evidence, constraints, and next action when present. The table history comes from `GET /events`.
 - `eligible_for_new_task` = checked in, available and not busy. B displays these values and never computes them.
 
 ### Events

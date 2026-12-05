@@ -208,10 +208,13 @@ def current_checked_evidence(tx, evidence_id, table):
     return evidence is not None and evidence["video_time_s"] >= table["state_since_video_s"]
 
 
-def verify_candidate(tx, body, candidate_id):
+def verify_candidate(tx, body, candidate_id, policy):
     origin = body.get("origin")
     if origin == "test_harness" and tx.state["mode"] != "fixture":
         raise Rejected("simulation_not_allowed")
+    if (origin == "independent_runtime" and tx.state["mode"] == "replay"
+            and getattr(policy, "verifier_configured", True) is False):
+        raise Rejected("verification_required")
     candidate = by_id(tx, "candidates", "candidate_id", candidate_id)
     if candidate is None:
         raise Rejected("unknown_candidate")
@@ -310,7 +313,8 @@ def register_operations(app, add_command, policy):
     app.state.world_hooks.append(lambda tx: maintain_clearing(tx, policy))
 
     def propose(tx, body):
-        if not identifier(body.get("proposal_id"), "prop"):
+        proposal_id = body.get("proposal_id")
+        if not (identifier(proposal_id, "prop") or identifier(proposal_id, "prp")):
             raise Rejected("invalid_proposal_id")
         task_type = body.get("task_type")
         if task_type == "clear_table":
@@ -346,12 +350,15 @@ def register_operations(app, add_command, policy):
     def unresolve(tx, body, task_id):
         return run_task(tx, body, task_id, "unresolve", unresolve_clearing)
 
+    def verification(tx, body, candidate_id):
+        return verify_candidate(tx, body, candidate_id, policy)
+
     agent = {"actor": "agent", "provenance": "inferred"}
     staff = {"actor": "staff", "provenance": "external"}
     add_command(app, "/decisions", record_decision, **agent)
     add_command(app, "/actions", propose, alias="proposal_id", gate_rejection_event="proposal_rejected", **agent)
     add_command(app, "/candidates/{candidate_id}/assign", assign, gate_rejection_event="assign_rejected", **agent)
-    add_command(app, "/candidates/{candidate_id}/verification", verify_candidate, actor="verifier", provenance="inferred")
+    add_command(app, "/candidates/{candidate_id}/verification", verification, actor="verifier", provenance="inferred")
     add_command(app, "/tasks/{task_id}/ack", acknowledge, **staff)
     add_command(app, "/tasks/{task_id}/report-done", report_done, **staff)
     add_command(app, "/tasks/{task_id}/resolve", resolve, **agent)

@@ -62,7 +62,7 @@ print(json.dumps([pts, thumbnails]))
 
 
 @contextmanager
-def local_api(directory):
+def local_api(directory, *, readiness=False):
     env = {**os.environ, "FLOORMIND_DB": str(directory / "state.sqlite3"),
            "FLOORMIND_EVIDENCE_ROOT": str(directory / "evidence"),
            "YOLO_CONFIG_DIR": str(directory / "yolo")}
@@ -70,8 +70,11 @@ def local_api(directory):
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     address = f"http://127.0.0.1:{port}"
-    command = [sys.executable, "-m", "uvicorn", "floormind.api:app", "--host", "127.0.0.1", "--port", str(port),
+    entrypoint = "floormind.api:create_replay_app" if readiness else "floormind.api:app"
+    command = [sys.executable, "-m", "uvicorn", entrypoint, "--host", "127.0.0.1", "--port", str(port),
                "--log-level", "warning"]
+    if readiness:
+        command.append("--factory")
     server = subprocess.Popen(command, cwd=ROOT, env=env)
     try:
         with httpx.Client(base_url=address) as client:

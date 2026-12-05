@@ -126,7 +126,11 @@ def test_staff_completion_releases_staff_before_physical_outcome(service, resolv
         service.write(f"/tasks/{task_id}/resolve", expected=422, evidence_id=body["evidence_id"])
         service.table(TABLE, 16, "ready")
         ready = service.table(TABLE, 17, "ready")
-        assert any(event["type"] == "table_evidence_refreshed" for event in events(service))
+        refresh = next(event["payload"]["table"] for event in events(service)
+                       if event["type"] == "table_evidence_refreshed" and event["payload"]["evidence_id"] == ready)
+        assert (refresh["occupancy"], refresh["readiness"], refresh["capacity"], refresh["last_reliable_video_s"]) == (
+            "vacant", "ready", 2, 17,
+        )
         result = service.write(f"/tasks/{task_id}/resolve", evidence_id=ready)
         assert (result["physical_outcome"]["status"], result["physical_outcome"]["evidence_id"]) == ("resolved", ready)
     else:

@@ -441,8 +441,13 @@ def table_observation(tx, body):
         for task in tx.state["tasks"]
     )
     if not changed and occupancy != "unknown" and evidence_id and awaiting_outcome:
+        projection = {key: table[key] for key in (
+            "table_id", "capacity", "occupancy", "readiness", "operational_status", "reason",
+            "stale", "provenance", "table_rev", "evidence_id", "last_reliable_video_s",
+        )}
         tx.emit("table_evidence_refreshed", body["actor"], body["provenance"], {
-            "table_id": table_id, "table_rev": table["table_rev"], "evidence_id": evidence_id, **timings,
+            "table_id": table_id, "table_rev": table["table_rev"], "evidence_id": evidence_id,
+            "table": projection, **timings,
         }, video_time)
     check_table_freshness(tx)
     return {"table_id": table_id, "result": "changed" if changed else "refreshed", "table_rev": table["table_rev"]}

@@ -84,6 +84,19 @@ def ranking_status(tx, body):
     return "ok"
 
 
+def canonical_choice(body):
+    """Translate the unambiguous choices used by the original Part C worker."""
+    choice = body.get("choice")
+    if body["kind"] == "hold" and choice == "propose":
+        return "propose_clear_table"
+    order = body.get("candidate_ids")
+    if (body["kind"] == "ranking" and isinstance(order, list) and order
+            and all(identifier(candidate, "cnd") for candidate in order)
+            and choice == f"order:{','.join(order)}"):
+        return "rank_pending"
+    return choice
+
+
 def record_decision(tx, body):
     decision_id = body.get("decision_id")
     if not identifier(decision_id, "dec"):
@@ -95,6 +108,10 @@ def record_decision(tx, body):
     if (kind not in ("timed_check", "ranking", "hold", "outcome")
             or submitted_status not in ("ok", "failed", "invalid", "late")):
         raise Rejected("invalid_decision")
+    supplied_choice = body.get("choice")
+    choice = canonical_choice(body)
+    if choice != supplied_choice:
+        body = {**body, "choice": choice, "submitted_choice": supplied_choice}
     model_output = body.get("model_output")
     fixture_stub = (kind == "timed_check" and isinstance(model_output, dict)
                     and model_output.get("source") == "fixture_agent_stub")

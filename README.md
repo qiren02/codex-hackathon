@@ -56,6 +56,24 @@ Run either command independently. Each start replaces the active session. The wo
 
 Poll `GET /state` during the run and open the foreground table’s `evidence_crop_url`. `GET /events` shows the occupied confirmation after the seating hold and the feed ending. R1 applies the approximate 1.40× source-time correction and stops before file time 24.25 s. R1b runs to EOF at approximately 1× source time. Both retain the same venue, camera and table IDs. The foreground section supports occupied evidence with an unknown count. Camera readiness is off and the other sections retain `not_monitored`. The Oshxona layout uses a 50% seating-area obstruction threshold because bounding boxes near the foreground cover more than 40% while seated guests remain visible. The camera has no calibrated full roster for a complete-departure reading. Controlled readings exercise the early cue and invalidation paths as simulation.
 
+### Test Part C over HTTP
+
+For local replay integration, start the opt-in Part A service with the Python readiness policy. The standard fixture API launch leaves replay assignments disabled.
+
+```sh
+uv run --no-sync uvicorn --factory floormind.api:create_replay_app --host 127.0.0.1 --port 8000
+```
+
+Replay still starts under dispatch hold. Once the operator releases it, eligible neutral readiness checks can commit through Part A’s transaction. Physical clearing remains held with `verification_required` in this launch. The selected clips supply occupancy evidence. Use a controlled cue to exercise readiness dispatch.
+
+From the Part A checkout, run the cross-workstream check with Node and a local checkout containing Part C.
+
+```sh
+uv run python -m evals.part_c_http --part-c-checkout /path/to/part-c-checkout
+```
+
+This check starts its own loopback services and uses the real Part C worker with its scripted rehearsal model. It covers the default replay hold, controlled T1 assignments, F1 and F1b ranking and clearing holds, and O1 publication with bounded event-history coverage.
+
 ## Run Part B locally
 
 Use the [demo run sheet](docs/part-b-demo-run-sheet.md) for the walkthrough and rehearsal checks.

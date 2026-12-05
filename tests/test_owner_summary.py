@@ -27,6 +27,26 @@ def publish(client, session_id, command_id, summary):
     })
 
 
+def test_history_publisher_metadata_is_lifted_without_extending_coverage(fixture_api):
+    client, evidence_root = fixture_api
+    run = play_fixture(client, "f0", evidence_root=evidence_root)
+    evidence_id = client.get("/state").json()["tables"][1]["evidence_id"]
+    original = {
+        "summary_id": "own_history", "status": "available", "window": {"from_video_s": 0, "to_video_s": 24},
+        "coverage": {"unit": "source_seconds", "denominator_s": 24, "known_s": 8, "unknown_s": 16,
+                     "sample_size": 3, "sources": ["host", "simulation"]},
+        "constraints": [{"kind": "ready_not_seated", "evidence_ids": [evidence_id], "observed_delay_s": 8}],
+        "next_action": "Check the wait before seating.",
+    }
+    broken = {**original, "coverage": {**original["coverage"], "unknown_s": 0}}
+    assert publish(client, run.session_id, "cmd_bad_coverage", broken).json()["reasons"] == ["invalid_summary_coverage"]
+    assert client.get("/state").json()["owner_summary"] == {"status": "unavailable"}
+    assert publish(client, run.session_id, "cmd_valid_coverage", original).status_code == 200
+    assert client.get("/state").json()["owner_summary"] == {
+        **original, "source": "host, simulation", "sample_size": 3, "evidence_ids": [evidence_id],
+    }
+
+
 def test_publishes_an_available_summary_and_records_a_non_operational_event(fixture_api):
     client, evidence_root = fixture_api
     run = play_fixture(client, "f0", evidence_root=evidence_root)

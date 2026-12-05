@@ -285,4 +285,11 @@ def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=N
     app.add_api_route(path, endpoint, methods=["POST"], name=handler.__name__)
 
 
+def create_replay_app():
+    """Uvicorn factory for the explicit, local readiness-only integration launch."""
+    from .replay_policy import ReplayReadinessPolicy
+
+    return create_app(operation_policy=ReplayReadinessPolicy)
+
+
 app = create_app()

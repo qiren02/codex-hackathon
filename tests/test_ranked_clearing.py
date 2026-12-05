@@ -1,5 +1,7 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 
@@ -8,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from floormind.api import create_app
 from floormind.fixtures import render_evidence
+from floormind.replay_policy import ReplayReadinessPolicy
 
 
 @pytest.fixture
@@ -493,3 +496,62 @@ def test_obsolete_pending_clearing_cancels_and_fixture_verification_is_refused_i
     rejected = service.verify(candidate, "tbl_01", evidence, 2, expected=422)
     assert rejected["reasons"] == ["simulation_not_allowed"]
     assert not service.state()["tasks"]
+
+
+def test_part_c_proposal_and_matching_order_publish_canonical_records(service):
+    service.start()
+    first_image = service.table("tbl_01", 1, "needs_clearing")
+    second_image = service.table("tbl_02", 2, "needs_clearing")
+    deps = service.deps("tbl_01", "tbl_02")
+    service.decision("dec_original_proposal", deps, choice="propose", evidence_ids=[first_image])
+    proposal = dict(proposal_id="prp_original_proposal", decision_id="dec_original_proposal",
+                    task_type="clear_table", table_id="tbl_01", reason="Needs a reset",
+                    evidence_ids=[first_image], expected_outcome={"readiness": "ready"}, depends_on=deps)
+    first = service.write("/actions", **proposal)
+    assert service.write("/actions", **proposal) == first
+    second = service.propose("tbl_02", second_image, 2)
+    cnd_01, cnd_02 = first["candidate_id"], second["candidate_id"]
+    items = [(cnd_02, "Party needs a four-top", second_image), (cnd_01, "Two-top", first_image)]
+    choice = f"order:{cnd_02},{cnd_01}"
+
+    assert service.rank(items, "dec_original_order", ("tbl_01", "tbl_02"), choice=choice)["ranking_published"]
+    ranked = service.state()["ranking"]
+    assert ranked["candidate_ids"] == [cnd_02, cnd_01]
+    assert not service.rank(items, "dec_wrong_order", ("tbl_01", "tbl_02"),
+                            choice=f"order:{cnd_01},{cnd_02}")["ranking_published"]
+    assert service.state()["ranking"] == ranked
+    events = service.client.get("/events", params={"session_id": service.session_id}).json()["events"]
+    decisions = {event["payload"]["decision_id"]: event["payload"]
+                 for event in events if event["type"] == "decision_recorded"}
+    assert decisions["dec_original_proposal"]["choice"] == "propose_clear_table"
+    assert decisions["dec_original_order"]["choice"] == "rank_pending"
+    assert decisions["dec_original_order"]["submitted_choice"] == choice
+
+
+def test_readiness_only_replay_policy_keeps_clearing_unverified(tmp_path):
+    venues = tmp_path / "venues"
+    venues.mkdir()
+    default_layout = Path(__file__).resolve().parents[1] / "venues" / "venue_oshxona.json"
+    layout = json.loads(default_layout.read_text())
+    layout["camera"]["readiness_mode"] = "detect"
+    (venues / default_layout.name).write_text(json.dumps(layout))
+    evidence_root = tmp_path / "evidence"
+    with TestClient(create_app(tmp_path / "state.sqlite3", venues_dir=venues, evidence_root=evidence_root,
+                               operation_policy=ReplayReadinessPolicy)) as client:
+        service = Service(client, evidence_root)
+        service.start(mode="replay", replay_id="oshxona_202812", initial_dispatch_hold=False)
+        service.write("/staff/checkins", staff_id="stf_aisha", name="Aisha", role="server", status="in")
+        evidence = service.evidence("tbl_02", 1, source_kind="camera_real")
+        service.write("/observations", actor="perception", provenance="observed", kind="table_observation",
+                      table_id="tbl_02", video_time_s=1, evidence_id=evidence, occupancy="vacant", occupant_count=0,
+                      readiness="needs_clearing", confidence=0.95, reason="dishes_detected")
+        candidate = service.propose("tbl_02", evidence, 1)["candidate_id"]
+        assert service.verify(candidate, "tbl_02", evidence, 1, expected=422)["reasons"] == ["simulation_not_allowed"]
+        assert service.verify(candidate, "tbl_02", evidence, 2, origin="independent_runtime",
+                              expected=422)["reasons"] == ["verification_required"]
+        service.rank([(candidate, "Needs a reset", evidence)], "dec_clear", ("tbl_02",))
+        assert service.assign(candidate, "dec_clear", service.deps("tbl_02"),
+                              expected=422)["reasons"] == ["verification_required"]
+        state = service.state()
+        assert state["ranking"]["candidate_ids"] == [candidate] and state["tasks"] == []
+        assert state["candidates"][0]["hold_reason"] == "verification_required"
