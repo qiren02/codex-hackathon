@@ -5,6 +5,7 @@ export type Table = {
   id: string
   name: string
   seats: number
+  displaySeats?: number
   x: number
   z: number
   width?: number

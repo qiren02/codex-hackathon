@@ -195,7 +195,7 @@ def test_unavailable_summary_replaces_the_latest_and_resets_with_the_session(fix
 
     reset = client.post("/sessions", json={
         "command_id": "cmd_new_session",
-        "venue_id": "venue_oshxona",
+        "venue_id": "venue_xynese",
         "mode": "fixture",
         "label": "New O1 session",
         "initial_dispatch_hold": True,

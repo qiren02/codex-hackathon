@@ -1,16 +1,19 @@
 """Session storage, transactions, and the ordered event log."""
 
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
 
 FRAME_HASH_FIELDS = ("frame_hash", "frame_sha256", "pixel_hash")
+SESSION_TABLES = ("aliases", "commands", "evidence", "frame_identities", "frames", "events", "sessions")
 
 
 def utc_now():
@@ -111,6 +114,41 @@ class Store:
                 db.rollback()
                 raise
 
+    def migrate_venue_codename(self, former_id_digest, venue_id):
+        with self.transaction() as tx:
+            rows = tx.db.execute("SELECT session_id, state FROM sessions").fetchall()
+            for row in rows:
+                former_id = json.loads(row["state"])["venue_id"]
+                if sha256(former_id.encode()).hexdigest() != former_id_digest:
+                    continue
+
+                former_name = former_id.removeprefix("venue_")
+                current_name = venue_id.removeprefix("venue_")
+
+                def update_name(value):
+                    return re.sub(re.escape(former_name), lambda match: (
+                        current_name.title() if match[0].istitle() else
+                        current_name.upper() if match[0].isupper() else current_name
+                    ), value, flags=re.IGNORECASE)
+
+                # Preserve revisions, event cursors, evidence blobs and per-session IDs.
+                text_fields = {
+                    "sessions": ("state", "runtime"), "commands": ("body",), "events": ("event",),
+                    "aliases": ("key", "response"), "frames": ("metadata",),
+                    "frame_identities": ("camera_id", "metadata"), "evidence": ("metadata",),
+                }
+                for table, columns in text_fields.items():
+                    fields = ", ".join(columns)
+                    assignments = ", ".join(f"{column} = ?" for column in columns)
+                    records = tx.db.execute(
+                        f"SELECT rowid AS stored_row, {fields} FROM {table} WHERE session_id = ?", (row["session_id"],)
+                    ).fetchall()
+                    for record in records:
+                        updated = tuple(update_name(record[column]) for column in columns)
+                        if updated != tuple(record[column] for column in columns):
+                            tx.db.execute(f"UPDATE {table} SET {assignments} WHERE rowid = ?",
+                                          (*updated, record["stored_row"]))
+
 
 class Transaction:
     def __init__(self, db, clock, row=None, *, received_at=None):
@@ -131,6 +169,14 @@ class Transaction:
     @property
     def session_id(self):
         return self.state["session_id"] if self.state else None
+
+    def delete_other_demo_sessions(self):
+        for table in SESSION_TABLES:
+            self.db.execute(f"DELETE FROM {table} WHERE session_id <> ?", (self.session_id,))
+
+    def discard_demo_session(self, session_id):
+        for table in SESSION_TABLES:
+            self.db.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
 
     @property
     def revision(self):

@@ -39,7 +39,10 @@ p{color:var(--muted);margin-top:.45rem;line-height:1.45}
 .ask{margin-top:1rem}
 form{display:flex;gap:.6rem;margin-top:.6rem}
 input{flex:1;min-width:0}
-video{display:block;width:min(100%,930px);max-height:72vh;background:#060b0a;margin-top:1rem}
+.replay-player{position:relative;width:min(100%,930px,127vh);margin-top:1rem}
+.replay-player.offscreen{position:fixed;top:0;right:100%;margin:0;pointer-events:none}
+.replay-player video{display:block;width:100%;background:#060b0a}
+.replay-camera-label{position:absolute;left:71%;top:88%;width:19%;height:5%;display:grid;place-items:center;background:#142726;color:#ecf4ed;font-size:clamp(.45rem,1.2vw,.8rem);pointer-events:none}
 label{display:block;margin-top:.75rem}
 .fallback{display:grid;gap:.5rem;padding:4rem 1rem 1rem}
 @media(max-width:900px){.workspace{grid-template-columns:minmax(0,1fr)}.queue{grid-row:2}}
@@ -68,3 +71,18 @@ label{display:block;margin-top:.75rem}
 .details .crop{max-height:112px;object-fit:contain;background:#102120}
 .table-observation{margin:.55rem 0}
 .table-observation summary{cursor:pointer;color:var(--muted)}
+.twin-playback{position:absolute;right:12px;top:12px;z-index:5;display:flex;align-items:center;gap:.45rem}
+.feed-status{font-size:.8rem;color:var(--muted);margin-left:.4rem}
+.twin-playback .feed-status{max-width:13rem;background:var(--primary);border-radius:.35rem;padding:.25rem .45rem}
+.table-label.anchored{position:relative;border-color:#56776e;--leader:#86a89d}
+.table-label.anchored.selected{border-color:var(--accent);--leader:var(--accent)}
+.table-label.anchored::before{content:'';position:absolute;top:100%;left:50%;height:17px;border-left:1px solid var(--leader)}
+.table-label.anchored::after{content:'';position:absolute;left:calc(50% - 3px);top:calc(100% + 14px);border:4px solid transparent;border-top-color:var(--leader)}
+.table-label.anchored span{max-width:none;white-space:nowrap}
+@media(max-width:600px){.twin-playback{max-width:72%;align-items:flex-end;flex-direction:column}.twin-playback .feed-status{text-align:right}}
+.table-label.anchored.replay-table::before{height:25px}
+.table-label.anchored.replay-table::after{top:calc(100% + 22px)}
+.operator-review{margin-top:1rem;padding-top:.75rem;border-top:1px solid #55716c}
+.operator-review button{margin-top:.5rem}
+.staff-drill-button,.staff-drill-prompt button{border-color:var(--accent)}
+.staff-drill-prompt button{margin-top:.5rem}

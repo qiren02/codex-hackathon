@@ -1,0 +1,78 @@
+{
+  "session": {
+    "venue_id": "venue_xynese",
+    "mode": "fixture",
+    "label": "Staff drill · simulated T2 departure and readiness",
+    "initial_dispatch_hold": false
+  },
+  "steps": [
+    {
+      "path": "/staff/checkins",
+      "body": {"staff_id": "stf_aisha", "name": "Aisha", "role": "server", "status": "in"}
+    },
+    {
+      "path": "/evidence",
+      "body": {
+        "evidence_id": "evd_0000000000000001", "table_id": "tbl_02", "camera_id": "cam_xynese_1",
+        "segment_id": "seg_1", "video_time_s": 5, "frame_index": 150, "source_kind": "fixture_script"
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {"kind": "heartbeat", "segment_id": "seg_1", "video_time_s": 5,
+               "frame_index": 150, "playback": "playing", "playback_speed": 1}
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "table_observation", "table_id": "tbl_01", "occupancy": "occupied", "occupant_count": 2,
+        "readiness": null, "reason": "seated_person_5s", "video_time_s": 5, "confidence": 0.95
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "table_observation", "table_id": "tbl_02", "occupancy": "occupied", "occupant_count": 3,
+        "readiness": null, "reason": "seated_person_5s", "video_time_s": 5, "confidence": 0.95,
+        "evidence_id": "evd_0000000000000001"
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "table_observation", "table_id": "tbl_03", "occupancy": "occupied", "occupant_count": 4,
+        "readiness": null, "reason": "seated_person_5s", "video_time_s": 5, "confidence": 0.95
+      }
+    },
+    {
+      "path": "/evidence",
+      "body": {
+        "evidence_id": "evd_0000000000000002", "table_id": "tbl_02", "camera_id": "cam_xynese_1",
+        "segment_id": "seg_1", "video_time_s": 8, "frame_index": 240, "source_kind": "fixture_script"
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "likely_departure", "observation_id": "obs_staff_drill_departure", "table_id": "tbl_02",
+        "video_time_s": 8, "evidence_id": "evd_0000000000000002", "visibility": "usable", "confidence": 0.95,
+        "detections": {"complete_departure": true, "seated_remaining": 0}
+      }
+    },
+    {
+      "path": "/evidence",
+      "body": {
+        "evidence_id": "evd_0000000000000003", "table_id": "tbl_02", "camera_id": "cam_xynese_1",
+        "segment_id": "seg_1", "video_time_s": 18, "frame_index": 540, "source_kind": "fixture_script"
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "table_observation", "table_id": "tbl_02", "occupancy": "vacant", "occupant_count": 0,
+        "readiness": "unknown", "reason": "readiness_not_assessed", "video_time_s": 18, "confidence": 0.95,
+        "evidence_id": "evd_0000000000000003"
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Part C rehearsal
 
-The in-process rehearsal used the simulated Oshxona world, the v0.8 fixture authority and scripted decisions. The fixture authority ran the assignment checks and stored the authoritative snapshots. The operator and staff display use those snapshots. Fixture verifier verdicts and physical outcomes carry simulation provenance.
+The in-process rehearsal used the simulated Xynese world, the v0.8 fixture authority and scripted decisions. The fixture authority ran the assignment checks and stored the authoritative snapshots. The operator and staff display use those snapshots. Fixture verifier verdicts and physical outcomes carry simulation provenance.
 
 | Run | Observed fixture result |
 | --- | --- |

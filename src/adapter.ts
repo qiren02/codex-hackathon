@@ -6,6 +6,7 @@ export type VenueLayout = {
   venue_id: string
   name: string
   room: { width: number; depth: number }
+  camera?: { replays?: { replay_id: string; time_scale: number; usable_until_s?: number | null }[] }
   entrance?: { entity_id: string; position: { x: number; z: number } }
   tables: {
     table_id: string
@@ -34,7 +35,7 @@ export type Snapshot = {
   footage_kind: string
   replay_id?: string | null
   video_time_s: number
-  feed?: { status: string; last_new_frame_video_s?: number | null }
+  feed?: { status: string; last_new_frame_video_s?: number | null; playback_speed?: number }
   agent?: { status: string; detail?: string | null }
   dispatch_hold: { hold: boolean; reason?: string | null }
   waiting_parties: { size: number; status: string }[]
@@ -251,16 +252,22 @@ export async function readShared<T>(path: string, signal?: AbortSignal): Promise
 }
 
 export type CommandResult =
-  | { status: 'accepted'; revision?: number }
+  | { status: 'accepted'; revision?: number; sessionId?: string }
   | { status: 'rejected'; reason: string }
   | { status: 'unconfirmed'; reason: string }
 
 export const newCommandId = () => `cmd_${crypto.randomUUID()}`
 
+export type DemoReplayAction = 'reset' | 'restart' | 'staff-drill'
+
+export const sendDemoReplayAction = (action: DemoReplayAction, sessionId: string, commandId: string) =>
+  sendSharedCommand(`/demo/replay/${action}`, sessionId, {}, commandId, 12000)
+
 // Staff action retries are scoped to one task and lifecycle action.
 const unconfirmedStaffIds = new Map<string, string>()
 
-async function sendSharedCommand(path: string, sessionId: string, body: Record<string, unknown>, attemptId?: string): Promise<CommandResult> {
+async function sendSharedCommand(path: string, sessionId: string, body: Record<string, unknown>,
+                                 attemptId?: string, timeoutMs = 5000): Promise<CommandResult> {
   const staffKey = attemptId ? null : JSON.stringify([sessionId, path, body])
   const commandId = attemptId ?? (staffKey && unconfirmedStaffIds.get(staffKey)) ?? newCommandId()
   if (staffKey) unconfirmedStaffIds.set(staffKey, commandId)
@@ -268,12 +275,15 @@ async function sendSharedCommand(path: string, sessionId: string, body: Record<s
     const response = await fetch(apiBase + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, session_id: sessionId, command_id: commandId }),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     const result = await response.json()
     if (response.status >= 500) return { status: 'unconfirmed', reason: 'Server response failed. Refresh state before retrying.' }
     if (staffKey) unconfirmedStaffIds.delete(staffKey)
-    if (response.ok) return { status: 'accepted', revision: result.revision }
+    if (response.ok) return {
+      status: 'accepted', revision: result.revision,
+      ...(typeof result.session_id === 'string' ? { sessionId: result.session_id } : {}),
+    }
     return { status: 'rejected', reason: result.reasons?.join(', ') || result.error || `HTTP ${response.status}` }
   } catch {
     return { status: 'unconfirmed', reason: 'Connection lost. Refresh state before retrying.' }

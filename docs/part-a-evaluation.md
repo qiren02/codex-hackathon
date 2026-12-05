@@ -48,18 +48,18 @@ Feed timestamped detections into the stabiliser's public entry point. Use correc
 
 ## Real replay scorecard
 
-Run the replay evaluation with the [local vision dependencies](../README.md#run-an-oshxona-replay), both materialized clips, and local YOLO26s weights.
+Run the replay evaluation with the [local vision dependencies](../README.md#run-an-xynese-replay), both materialized clips, and local YOLO26s weights.
 
 ```sh
 uv run --no-sync python -m evals.replay_part_a --weights /path/to/yolo26s.pt
 ```
 
-The runner launches a temporary loopback API and polls every 200 ms. It scores the [existing visual labels](../evals/oshxona_labels.json) at playback speed 1.0, checks all table transitions, and verifies the session reset, evidence frame and crop, and final feed state. Use `--worker-python` if the vision dependencies are in a separate environment. Use `--output` to retain the JSON results. The timing check allows one wall second of drift across checkpoint intervals, a five-source-second window, and the full interior interval. By default it also measures five real-clock T1 fixture assignments over loopback HTTP. `--timed-runs 0` runs only the replay checks.
+The runner launches a temporary loopback API and polls every 200 ms. It scores the [existing visual labels](../evals/xynese_labels.json) at playback speed 1.0, checks all table transitions, and verifies the session reset, evidence frame and crop, and final feed state. Use `--worker-python` if the vision dependencies are in a separate environment. Use `--output` to retain the JSON results. The timing check allows one wall second of drift across checkpoint intervals, a five-source-second window, and the full interior interval. By default it also measures five real-clock T1 fixture assignments over loopback HTTP. `--timed-runs 0` runs only the replay checks.
 
 | Replay | File-time checkpoints for the foreground table (`tbl_02`) | Timing expectation |
 | --- | --- | --- |
-| R1 `oshxona_202812` | 4, 8, 12, 16, 20, 23 s. The last checkpoint leaves time for polling before the cutoff. The table starts occupied and additional guests join during roughly the first 13 s. | `time_scale` about 1.40. Decode sequential presentation timestamps and accept only frames with file time `< 24.25 s`. |
-| R1b `oshxona_202702` | 6, 12, 18, 24, 30, 36, 42 s. The foreground table stays occupied during standing and walking. | `time_scale` about 1.00. Play through EOF at about 43.717 file seconds. |
+| R1 `xynese_202812` | 4, 8, 12, 16, 20, 23 s. The last checkpoint leaves time for polling before the cutoff. The table starts occupied and additional guests join during roughly the first 13 s. | `time_scale` about 1.40. Decode sequential presentation timestamps and accept only frames with file time `< 24.25 s`. |
+| R1b `xynese_202702` | 6, 12, 18, 24, 30, 36, 42 s. The foreground table stays occupied during standing and walking. | `time_scale` about 1.00. Play through EOF at about 43.717 file seconds. |
 
 Before scoring, confirm that `tbl_02` matches the foreground section and label every checkpoint from the clip as occupied, blocked or unscorable. Match each checkpoint to the snapshot at that corrected source time or the first snapshot within the following source second. Record missing snapshots separately. The proposed pass rule is that every scorable checkpoint agrees with the label, every scheduled checkpoint has a snapshot, and every run includes at least one scorable occupied checkpoint. Report both `correct / scorable` and `scorable / scheduled` per clip. Inspect the full event stream for brief false transitions between checkpoints.
 

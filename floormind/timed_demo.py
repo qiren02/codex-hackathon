@@ -33,6 +33,14 @@ def write(client, session_id, path, **body):
 def run_fixture_agent(client, state, cue, choice, wall_times, clock):
     """Send the structured decision and optional proposal, as Part C would."""
     session_id = state["session_id"]
+
+    def send(path, **body):
+        return write(client, session_id, path, **body)
+
+    return send_fixture_decision(send, state, cue, choice, wall_times, clock)
+
+
+def send_fixture_decision(send, state, cue, choice, wall_times, clock, *, reason=None):
     decision_id = f"dec_{uuid4().hex}"
     evidence_ids = [cue["evidence_id"]]
     table = next(item for item in state["tables"] if item["table_id"] == cue["table_id"])
@@ -42,15 +50,16 @@ def run_fixture_agent(client, state, cue, choice, wall_times, clock):
     digest = hashlib.sha256(json.dumps(facts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     wall_times["decision_started_at"] = timestamp(clock())
     output = {"choice": choice, "source": "fixture_agent_stub"}
-    reason = "Check after a simulated departure" if choice == "check_readiness" else "Wait in the matched simulation"
+    if reason is None:
+        reason = "Check after a simulated departure" if choice == "check_readiness" else "Wait in the matched simulation"
     wall_times["decision_finished_at"] = timestamp(clock())
-    write(client, session_id, "/decisions", decision_id=decision_id, kind="timed_check",
+    send("/decisions", decision_id=decision_id, kind="timed_check",
           choice=choice, model_output=output, reason=reason, evidence_ids=evidence_ids, depends_on=depends_on,
           incident_id=cue["incident_id"], status="ok", inputs_digest=f"sha256:{digest}",
           decided_at=wall_times["decision_finished_at"])
     if choice == "wait":
         return None
-    result = write(client, session_id, "/actions", proposal_id=f"prop_{uuid4().hex}",
+    result = send("/actions", proposal_id=f"prop_{uuid4().hex}",
                    incident_id=cue["incident_id"], decision_id=decision_id, task_type="readiness_check",
                    table_id=cue["table_id"], reason=reason, evidence_ids=evidence_ids, depends_on=depends_on,
                    expected_outcome={"readiness": "ready"}, assignee_staff_id=ASSIGNEE)

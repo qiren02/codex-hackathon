@@ -4,18 +4,18 @@
 
 **Review status:** v0.7 addresses the applicable integration findings from `Qiren-spec-review2`. This is still a draft: the review attachment does not establish all-team approval. A local manual footage check on 5 December 2026 confirms an already occupied foreground table gains guests and corrects the replay calibration (§4, §12); detector metrics were not re-run. Open decisions remain in §14.
 
-**Current demo decision (v0.8):** two Oshxona clips, **two independent replay sessions** using the same venue/camera/layout. R1 = `202812`; R1b = `202702`. Punjabi is outside the selected demo; no concatenation or state carry-over. This demo choice is user-confirmed; other pending contract decisions remain in §14.
+**Current demo decision (v0.8):** two Xynese clips, **two independent replay sessions** using the same venue/camera/layout. R1 = `202812`; R1b = `202702`. Punjabi is outside the selected demo; no concatenation or state carry-over. This demo choice is user-confirmed; other pending contract decisions remain in §14.
 
 **Version history:**
 - v0.2: applied the consolidated review (`Qiren-spec-review1`).
 - v0.3: two venues, one camera each.
 - v0.4: one clip for the P0 demo; one codebase for every restaurant.
 - v0.5: adds the team fork's **early departure cue, incident deadlines, decision records (including `wait`), candidates separate from tasks, owner summary, HTTP polling first, the ready-alternative case and its route names**. Part A's extras are kept: staff availability, two venues, feed health, clip handling.
-- v0.6: detector check results. P0 clip is `202812`; per-venue `readiness_mode` (Oshxona `off`); per-table `monitored`; reasons `readiness_not_assessed` and `not_monitored`; **no supported complete table departure in these clips**, so T1 runs on fixture cues.
+- v0.6: detector check results. P0 clip is `202812`; per-venue `readiness_mode` (Xynese `off`); per-table `monitored`; reasons `readiness_not_assessed` and `not_monitored`; **no supported complete table departure in these clips**, so T1 runs on fixture cues.
 
 - v0.7: candidate-scoped verification, explicit cue invalidation, safe dependency/ranking rules, frame/time semantics, separate physical outcomes, and executable JSON examples.
 
-- v0.8: both Oshxona clips are P0 as separate runs; explicit replay selection and clean session isolation replace the second-clip-as-segment plan.
+- v0.8: both Xynese clips are P0 as separate runs; explicit replay selection and clean session isolation replace the second-clip-as-segment plan.
 
 **Implementation owner:** Part A (state service). **Policy owner:** Part C (the rules A executes). **Changes after freeze:** go through the integration lead.
 **Related:** [Part A spec](04-part-a-perception-spec.md) · [Part B spec](semantic-twin-spec.md) · [Part B build plan](semantic-twin-build-plan.md) · [Part C spec](06-part-c-operations-intelligence-spec.md) · [implementation handoff](01-agent-handoff.md)
@@ -54,8 +54,8 @@ Agent (C) ───────────────────────�
 
 | ID | Format | Created by |
 |---|---|---|
-| venue | `venue_oshxona` (main), `venue_punjabi` (second) | one layout file per venue |
-| camera / table / entrance | `cam_oshxona_1`, `tbl_01`, `ent_main` | that venue's layout file; table IDs are unique **within a venue** |
+| venue | `venue_xynese` (main), `venue_punjabi` (second) | one layout file per venue |
+| camera / table / entrance | `cam_xynese_1`, `tbl_01`, `ent_main` | that venue's layout file; table IDs are unique **within a venue** |
 | furniture asset | `asset_table_2top`, `asset_table_4top` | layout file (reusable model, **separate** from table IDs) |
 | session | `ses_<UTC yyyymmddThhmmss>_<4 hex>` | server, `POST /sessions` |
 | event | `evt_<16 hex>` | server |
@@ -100,11 +100,11 @@ Simulated or manual observations are **never** shown as real perception. `readin
 
 ## 4. Venue layout files [P0]
 
-**Selected demo: one Oshxona venue/camera, two separate runs; one codebase.** Each venue is configuration in its own file, `venues/<venue_id>.json`. A session watches exactly **one** venue: `POST /sessions` names it, and everything in that session belongs to it. Switching restaurant **or switching/restarting a clip at the same restaurant** means starting a new session. Punjabi support is deferred outside the selected demo. `GET /venue` returns the **current session's** layout, which keeps B's single-venue adapter working.
+**Selected demo: one Xynese venue/camera, two separate runs; one codebase.** Each venue is configuration in its own file, `venues/<venue_id>.json`. A session watches exactly **one** venue: `POST /sessions` names it, and everything in that session belongs to it. Switching restaurant **or switching/restarting a clip at the same restaurant** means starting a new session. Punjabi support is deferred outside the selected demo. `GET /venue` returns the **current session's** layout, which keeps B's single-venue adapter working.
 
 | Venue | Camera | Clips | Priority |
 |---|---|---|---|
-| `venue_oshxona` (Uzbek) | `cam_oshxona_1`, "OSHXONA ZAL 1" | P0 R1: `VID_20261204_202812.mp4` (26.650 s, sped up ≈1.40×, exclusive cutoff 24.25 s before a repeat at 24.283 s): additional guests sit at an already occupied foreground table; not a vacant → occupied transition. P0 R1b: `202702` (43.717 s, approximately real time, occupied-table stability) runs in its own new session. | **P0** |
+| `venue_xynese` (Uzbek) | `cam_xynese_1`, "XYNESE ZAL 1" | P0 R1: `VID_20261204_202812.mp4` (26.650 s, sped up ≈1.40×, exclusive cutoff 24.25 s before a repeat at 24.283 s): additional guests sit at an already occupied foreground table; not a vacant → occupied transition. P0 R1b: `202702` (43.717 s, approximately real time, occupied-table stability) runs in its own new session. | **P0** |
 | `venue_punjabi` | `cam_punjabi_1` | `VID_20261204_202418.mp4` (14.850 s; source speed uncalibrated) | outside selected demo |
 
 **Replay selection and clocks [P0]:**
@@ -112,16 +112,16 @@ Simulated or manual observations are **never** shown as real perception. `readin
 - Each replay starts at source-relative `video_time_s: 0` with `segment_start_video_s: 0` and session-local `segment_id: seg_1`. The source CCTV clock can differ between runs, but its six-minute gap never advances another run’s timers. Starting either replay generates a fresh session and clears runtime state, staff check-ins, parties, tasks, rankings and evidence bindings. Static venue/layout IDs remain stable.
 - `file_time_s` is the decoded file presentation timestamp; `usable_until_s` is in this clock.
 - Corrected source time: `video_time_s = segment_start_video_s + file_time_s × time_scale`. `time_scale` corrects footage already sped up before ingestion; it is not the replay speed.
-- `playback_speed` is corrected-source seconds per wall-clock second. Default 1.0 means real-source-time replay; schedule file playback at `playback_speed / time_scale` file seconds per wall second (about 0.714 for Oshxona at 1.40). A 5 s source-time dwell then takes 5 s wall time at default speed.
+- `playback_speed` is corrected-source seconds per wall-clock second. Default 1.0 means real-source-time replay; schedule file playback at `playback_speed / time_scale` file seconds per wall second (about 0.714 for Xynese at 1.40). A 5 s source-time dwell then takes 5 s wall time at default speed.
 - UTC wall timestamps (`received_at`, `committed_at`, UI `rendered_at`) measure latency and deadlines. Never subtract source/file timestamps from wall timestamps. Capture `cue_started_at` when the departure starts in playback; measure the 3 s end-to-end target from that wall timestamp to UI render.
-- `usable_until_s` is an exclusive file-time cutoff. For Oshxona use 24.25 s; sequential decoding identifies the repeat at frame 729 (24.283 s), when 12:35:50 jumps back to 12:35:16. Do not use the earlier 25.7 s estimate.
+- `usable_until_s` is an exclusive file-time cutoff. For Xynese use 24.25 s; sequential decoding identifies the repeat at frame 729 (24.283 s), when 12:35:50 jumps back to 12:35:16. Do not use the earlier 25.7 s estimate.
 - P0 rejects an unexpected segment change: select the other clip through a new session. Optional multi-segment playback remains deferred [P1]. Evidence/verdicts/tasks from another session can never establish an outcome in the new run.
 
-**Overlays** (the on-screen clock, "OSHXONA ZAL 1", black borders) are masked with `ignore_polygons`. **Permanent tabletop items** (bread baskets, teapots, condiment holders) are `fixed_items` and excluded from dish detection.
+**Overlays** (the on-screen clock, "XYNESE ZAL 1", black borders) are masked with `ignore_polygons`. **Permanent tabletop items** (bread baskets, teapots, condiment holders) are `fixed_items` and excluded from dish detection.
 
 **Detector limits, as configuration [P0]:**
-- `camera.readiness_mode`: `detect` (dish rules apply) or `off` (camera-derived readiness `unknown`, reason `readiness_not_assessed`; `null` is also allowed while occupied). **Oshxona is `off`**: the detector found zero dishes in both clips, so "no dish seen" can't mean `ready`. Punjabi may enable `detect` only after venue-specific calibration [P1]. An unobstructed tabletop with zero detections is not sufficient proof of `ready`; without a calibrated positive readiness rule, keep it `unknown`.
-- `tables[].monitored`: `true` or `false`. Unmonitored tables stay in the layout and, in replay mode, in the snapshot with occupancy `unknown` and reason `not_monitored`. The worker never reports them. On Oshxona only the front sections nearest the camera are monitored, because back and left-wall guests are mostly missed.
+- `camera.readiness_mode`: `detect` (dish rules apply) or `off` (camera-derived readiness `unknown`, reason `readiness_not_assessed`; `null` is also allowed while occupied). **Xynese is `off`**: the detector found zero dishes in both clips, so "no dish seen" can't mean `ready`. Punjabi may enable `detect` only after venue-specific calibration [P1]. An unobstructed tabletop with zero detections is not sufficient proof of `ready`; without a calibrated positive readiness rule, keep it `unknown`.
+- `tables[].monitored`: `true` or `false`. Unmonitored tables stay in the layout and, in replay mode, in the snapshot with occupancy `unknown` and reason `not_monitored`. The worker never reports them. On Xynese only the front sections nearest the camera are monitored, because back and left-wall guests are mostly missed.
 
 **Conventions ⚠ APPROVE (B to confirm):**
 - Metres, right-handed, **Y up**, floor plane XZ.
@@ -132,16 +132,16 @@ Simulated or manual observations are **never** shown as real perception. `readin
 
 ```json
 {
-  "venue_id": "venue_oshxona", "name": "Oshxona (Uzbek)", "version": 5,
+  "venue_id": "venue_xynese", "name": "Xynese (Uzbek)", "version": 5,
   "units": "m", "up_axis": "y",
   "room": { "width": 6.0, "depth": 12.0 },
   "entrance": { "entity_id": "ent_main", "position": { "x": 1.5, "z": 0.5 } },
-  "camera": { "camera_id": "cam_oshxona_1", "frame_width": 1272, "frame_height": 720, "footage_kind": "real",
+  "camera": { "camera_id": "cam_xynese_1", "frame_width": 1272, "frame_height": 720, "footage_kind": "real",
               "ignore_polygons": [[[0,40],[370,40],[370,75],[0,75]], [[915,640],[1130,640],[1130,670],[915,670]]],
               "readiness_mode": "off",
-              "replays": [ { "replay_id": "oshxona_202812", "segment_id": "seg_1", "clip": "clips/VID_20261204_202812.mp4",
+              "replays": [ { "replay_id": "xynese_202812", "segment_id": "seg_1", "clip": "clips/VID_20261204_202812.mp4",
                              "time_scale": 1.40, "usable_until_s": 24.25, "source_clock_start": "2026-09-21T12:35:16" },
-                           { "replay_id": "oshxona_202702", "segment_id": "seg_1", "clip": "clips/VID_20261204_202702.mp4",
+                           { "replay_id": "xynese_202702", "segment_id": "seg_1", "clip": "clips/VID_20261204_202702.mp4",
                              "time_scale": 1.0, "usable_until_s": null, "source_clock_start": "2026-09-21T12:29:16" } ] },
   "tables": [
     { "table_id": "tbl_01", "label": "T1", "capacity": 2, "asset_id": "asset_table_2top", "monitored": false,
@@ -168,7 +168,7 @@ Simulated or manual observations are **never** shown as real perception. `readin
 
 `usable_until_s: null` means play to EOF; the `202702` file duration is approximately 43.717 s. Keep `readiness_mode: off` and the same reviewed layout/monitoring policy for both replays.
 
-All coordinates are **placeholders** until zones are drawn on real frames; `time_scale ≈1.40` is a manual whole-second clock calibration (file times 0/4/8/12/16/20/24 s show seconds 16/22/27/33/38/44/50 of minute 12:35). The 24.25 s cutoff conservatively excludes the confirmed 24.283 s repeat. Source-clock date is 21 September 2026, not the December filename date. See Part A’s manual footage check for method/limits. Oshxona's long pushed-together tables are split into named **table sections** with non-overlapping seating polygons, and capacities are set for the demo. B renders from `table_id` + `asset_id` and never creates table IDs.
+All coordinates are **placeholders** until zones are drawn on real frames; `time_scale ≈1.40` is a manual whole-second clock calibration (file times 0/4/8/12/16/20/24 s show seconds 16/22/27/33/38/44/50 of minute 12:35). The 24.25 s cutoff conservatively excludes the confirmed 24.283 s repeat. Source-clock date is 21 September 2026, not the December filename date. See Part A’s manual footage check for method/limits. Xynese's long pushed-together tables are split into named **table sections** with non-overlapping seating polygons, and capacities are set for the demo. B renders from `table_id` + `asset_id` and never creates table IDs.
 
 ---
 
@@ -342,7 +342,7 @@ Each pair below is an independent call at the stated precondition, not one chron
 ```json
 {
   "command_id": "cmd_start_f1",
-  "venue_id": "venue_oshxona",
+  "venue_id": "venue_xynese",
   "mode": "fixture",
   "label": "F1 simulated world",
   "initial_dispatch_hold": true
@@ -355,7 +355,7 @@ Response (`201`):
 {
   "session_id": "ses_20261204T040000_f001",
   "revision": 1,
-  "venue_id": "venue_oshxona",
+  "venue_id": "venue_xynese",
   "mode": "fixture",
   "footage_kind": "none"
 }
@@ -679,15 +679,15 @@ The snapshot `revision` changes on every write, so decisions use **dependency st
 
 These are complete minimal wire snapshots using the illustrative four-table layout in §4. Zones and real counts still require annotation. Only acknowledged `clear_table` work produces `clearing_underway`; otherwise `operational_status` is `null`. Snapshot collections include every linked entity; evidence metadata/images remain available from `/evidence/{id}` as listed below. The `decisions` collection is a read view of stored decisions. Raw `model_output`, `inputs_digest` and submitted ranking `items` remain in the immutable decision record. The active ranking's display items are in `ranking.items`.
 
-**R1 — real Oshxona replay (`replay_id: oshxona_202812`):** readiness assessment is off, no departure or physical clearing is claimed. Count is unknown pending table-specific annotation; unmonitored tables remain present.
+**R1 — real Xynese replay (`replay_id: xynese_202812`):** readiness assessment is off, no departure or physical clearing is claimed. Count is unknown pending table-specific annotation; unmonitored tables remain present.
 
 ```json
 {
   "type": "snapshot",
-  "replay_id": "oshxona_202812",
+  "replay_id": "xynese_202812",
   "session_id": "ses_20261204T040000_a001",
   "revision": 20,
-  "venue_id": "venue_oshxona",
+  "venue_id": "venue_xynese",
   "segment_id": "seg_1",
   "mode": "replay",
   "footage_kind": "real",
@@ -720,7 +720,7 @@ Evidence resource metadata for R1 (same session/venue as the snapshot):
 {
   "evidence_id": "evd_0000000000000002",
   "table_id": "tbl_02",
-  "camera_id": "cam_oshxona_1",
+  "camera_id": "cam_xynese_1",
   "segment_id": "seg_1",
   "video_time_s": 13.1,
   "frame_index": 281,
@@ -736,7 +736,7 @@ Evidence resource metadata for R1 (same session/venue as the snapshot):
   "replay_id": null,
   "session_id": "ses_20261204T040000_f001",
   "revision": 20,
-  "venue_id": "venue_oshxona",
+  "venue_id": "venue_xynese",
   "segment_id": "seg_1",
   "mode": "fixture",
   "footage_kind": "none",
@@ -783,7 +783,7 @@ Evidence resources for F1 (same session/venue as the snapshot):
   {
     "evidence_id": "evd_0000000000000001",
     "table_id": "tbl_01",
-    "camera_id": "cam_oshxona_1",
+    "camera_id": "cam_xynese_1",
     "segment_id": "seg_1",
     "video_time_s": 75,
     "frame_index": 1875,
@@ -792,7 +792,7 @@ Evidence resources for F1 (same session/venue as the snapshot):
   {
     "evidence_id": "evd_0000000000000002",
     "table_id": "tbl_02",
-    "camera_id": "cam_oshxona_1",
+    "camera_id": "cam_xynese_1",
     "segment_id": "seg_1",
     "video_time_s": 75,
     "frame_index": 1875,
@@ -801,7 +801,7 @@ Evidence resources for F1 (same session/venue as the snapshot):
   {
     "evidence_id": "evd_0000000000000003",
     "table_id": "tbl_03",
-    "camera_id": "cam_oshxona_1",
+    "camera_id": "cam_xynese_1",
     "segment_id": "seg_1",
     "video_time_s": 75,
     "frame_index": 1875,
@@ -810,7 +810,7 @@ Evidence resources for F1 (same session/venue as the snapshot):
   {
     "evidence_id": "evd_0000000000000004",
     "table_id": "tbl_04",
-    "camera_id": "cam_oshxona_1",
+    "camera_id": "cam_xynese_1",
     "segment_id": "seg_1",
     "video_time_s": 75,
     "frame_index": 1875,
@@ -819,7 +819,7 @@ Evidence resources for F1 (same session/venue as the snapshot):
   {
     "evidence_id": "evd_0000000000000005",
     "table_id": "tbl_01",
-    "camera_id": "cam_oshxona_1",
+    "camera_id": "cam_xynese_1",
     "segment_id": "seg_1",
     "video_time_s": 30,
     "frame_index": 750,
@@ -828,7 +828,7 @@ Evidence resources for F1 (same session/venue as the snapshot):
   {
     "evidence_id": "evd_0000000000000006",
     "table_id": "tbl_02",
-    "camera_id": "cam_oshxona_1",
+    "camera_id": "cam_xynese_1",
     "segment_id": "seg_1",
     "video_time_s": 45,
     "frame_index": 1125,
@@ -857,13 +857,13 @@ Types:
 
 | Run | Venue | Proves | Label |
 |---|---|---|---|
-| **R1: real footage** [P0] | `venue_oshxona`, clip `202812` | already occupied foreground table receives more seated guests; stable table-specific count changes flow through state/UI if supported; otherwise count stays null; no complete-departure cue | `replay`, `observed` |
-| **T1: timed readiness** [P0] | `venue_oshxona` | cue → model `check_readiness` → one assigned check, scored separately against the 3 s target and 20 s expiry; a `wait` case; an expired/invalid case; later evidence resolves or stays unresolved | fixture cues (`simulation`): **no supported complete table departure in these clips** |
-| **F1: contextual operations** [P0] | `venue_oshxona` table sections | ranking under hold, party of 4, release, staff change, outcomes | `fixture`, `simulation` |
+| **R1: real footage** [P0] | `venue_xynese`, clip `202812` | already occupied foreground table receives more seated guests; stable table-specific count changes flow through state/UI if supported; otherwise count stays null; no complete-departure cue | `replay`, `observed` |
+| **T1: timed readiness** [P0] | `venue_xynese` | cue → model `check_readiness` → one assigned check, scored separately against the 3 s target and 20 s expiry; a `wait` case; an expired/invalid case; later evidence resolves or stays unresolved | fixture cues (`simulation`): **no supported complete table departure in these clips** |
+| **F1: contextual operations** [P0] | `venue_xynese` table sections | ranking under hold, party of 4, release, staff change, outcomes | `fixture`, `simulation` |
 | **F1b: ready alternative** [P0] | same | the same as F1, but a **ready 4-seat table exists** → the four-top boost disappears | `fixture` |
-| **F0: perception regression** [P0] | `venue_oshxona` | duplicates, ready → no task, blocked → unknown → recovery | `fixture` |
+| **F0: perception regression** [P0] | `venue_xynese` | duplicates, ready → no task, blocked → unknown → recovery | `fixture` |
 | **O1: owner summary** [P0] | from the F1/T1 histories | reset-delay, table-mix and insufficient-coverage summaries | `fixture` |
-| **R1b: earlier Oshxona footage** [P0] | `venue_oshxona`, clip `202702` | occupied-table stability and passers-by; a fresh session with the same static layout | `replay`, `observed` |
+| **R1b: earlier Xynese footage** [P0] | `venue_xynese`, clip `202702` | occupied-table stability and passers-by; a fresh session with the same static layout | `replay`, `observed` |
 | **F2 / R2: future second restaurant** [P1] | `venue_punjabi` | outside the selected demo | `fixture` + `replay` |
 
 **R1 expectations (manual footage check, 5 December 2026):**
@@ -874,7 +874,7 @@ Types:
 - use `time_scale ≈1.40` and exclusive cutoff 24.25 s. The actual repeat begins at 24.283 s, not the final second. Neither repeat frames nor a timestamp reset can refresh evidence or create another arrival;
 - manual inspection is not proof that detector/state/UI integration passed. Physical outcomes remain simulated unless qualifying new footage is supplied.
 
-**R1b expectations:** `POST /sessions` selects `replay_id: oshxona_202702` in replay mode. Run from zero to EOF at approximately source-time 1×; foreground occupancy remains occupied after initialization, with no complete-table departure or readiness claim. Use a new session ID and reset all runtime state even after R1. Reject old-session writes and drop late snapshots; never infer changes across the source-time gap.
+**R1b expectations:** `POST /sessions` selects `replay_id: xynese_202702` in replay mode. Run from zero to EOF at approximately source-time 1×; foreground occupancy remains occupied after initialization, with no complete-table departure or readiness claim. Use a new session ID and reset all runtime state even after R1. Reject old-session writes and drop late snapshots; never infer changes across the source-time gap.
 
 ### T1 — timed readiness [P0]
 
@@ -890,7 +890,7 @@ Run `uv run python -m floormind.timed_demo` and `uv run python -m floormind.time
 | 6 | variant: a seated person returns before the decision | incident `invalidated`; a commit is rejected |
 | 7 | Aisha reports `table_ready`; later `tbl_01` → vacant/ready with fresh evidence | task `completed`, staff free; only later evidence sets `physical_outcome.status: resolved` (simulation), without changing the completed task status |
 
-### F1 — contextual operations [P0], on `venue_oshxona`
+### F1 — contextual operations [P0], on `venue_xynese`
 **Tables:** `tbl_01` 2-top, `tbl_02` 4-top, `tbl_03` 4-top, `tbl_04` 2-top. **Staff:** Aisha, Ben (servers). Dispatch starts **on hold**.
 
 | # | Video time | Input (actor) | Expected (harness) |
@@ -940,7 +940,7 @@ Duplicate observation, ready → no task, `view_blocked` → unknown → recover
 19. New candidate, cancellation or own assignment → ranking stale; one coalesced C continuation refreshes the remaining queue. Failed/invalid/late ranking never replaces the last valid ranking.
 20. A suitable alternative becomes ready, or an existing party is corrected from size 2 to size 4 while remaining `waiting` → last ranking becomes stale and in-flight contextual ranking/assignment cannot commit, including fallback mode. An unchanged party submission leaves the demand stamp unchanged.
 21. Two tables register crops from one frame → accepted; repeat that frame for one table → no refresh/resolution. Advancing indices with repeated imagery cannot prove physical progress.
-22. Fixture readiness/outcomes accepted and labeled simulation with Oshxona assessment off; simulated observation/verdict in replay → rejected.
+22. Fixture readiness/outcomes accepted and labeled simulation with Xynese assessment off; simulated observation/verdict in replay → rejected.
 23. Completed readiness check receives later outcome evidence → physical outcome updated, status remains completed, staff remains free.
 24. Parse both §11 snapshots as JSON; validate all entity links, ranking entries, §4 layout IDs/capacities/monitoring flags, and F1 state timestamps against its fixture. Check that F1 and F1b have the same occupancy, layout and clearing candidates and differ in the readiness of `tbl_03`.
 25. Start R1, then R1b (and restart either): new session and zeroed clocks/state, correct clip calibration, same venue/layout, old-session writes rejected, late snapshots dropped.
@@ -961,12 +961,12 @@ Duplicate observation, ready → no task, `view_blocked` → unknown → recover
 | 8 | Check tasks close on a staff report (`completed`); physical readiness needs evidence | approve |
 | 9 | Pending candidates auto-cancel when obsolete; underway tasks never do | approve |
 | 10 | Guest request moved to **P1** (one review asked P0, the other and B's plan say optional) | approve P1 |
-| 11 | One Oshxona venue/camera for the selected demo; `GET /venue` = current venue; Punjabi deferred | user-confirmed demo scope |
-| 12 | Both Oshxona clips are P0: `202812` (R1) and `202702` (R1b), each selected by `replay_id` in a fresh session; no joining or runtime carry-over | user-confirmed |
+| 11 | One Xynese venue/camera for the selected demo; `GET /venue` = current venue; Punjabi deferred | user-confirmed demo scope |
+| 12 | Both Xynese clips are P0: `202812` (R1) and `202702` (R1b), each selected by `replay_id` in a fresh session; no joining or runtime carry-over | user-confirmed |
 | 13 | The clips are **real CCTV**, not generated; B's spec to be corrected | B to confirm |
 | 14 | Venue layout conventions (Y-up, origin back-left, CCW) | B to confirm |
 | 15 | Feed thresholds: heartbeat 10 s, frozen 5 s ÷ speed, per-table stale 15 s video | approve; tune |
 | 16 | Who drives hold/release, host check-in and availability during the live demo | B to confirm |
 | 17 | Integration lead · footage rights (the clips look like reposted third-party CCTV with identifiable people) · crop sharing with the OpenAI API · reuse rules | **still open** |
 | 18 | **No supported complete-table departure**: the early cue and T1 run on labeled fixture cues only; C's acceptance must not require a real departure on replay | **C to confirm** (or the team finds a new clip) |
-| 19 | Oshxona `readiness_mode: off` (zero dishes detected) and only front sections `monitored`; B shows `not_monitored` tables as greyed out | approve; B to confirm |
+| 19 | Xynese `readiness_mode: off` (zero dishes detected) and only front sections `monitored`; B shows `not_monitored` tables as greyed out | approve; B to confirm |
