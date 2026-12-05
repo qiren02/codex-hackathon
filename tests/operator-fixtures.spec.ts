@@ -447,3 +447,24 @@ test('malformed dispatch and task fields preserve the last accepted floor', asyn
     await expect(refreshError).toHaveCount(0)
   }
 })
+
+test('replay displays its session label and hides superseded ranking reasons', async ({ page }) => {
+  const current = { ...f1, session_id: r1.session_id, mode: r1.mode, replay_id: r1.replay_id }
+  let state: FixtureState = current
+  await connect(page, () => state)
+  await page.route(/\/contract-api\/events\?/, route => route.fulfill({ json: {
+    session_id: current.session_id,
+    events: [{ type: 'session_started', payload: { label: 'Controlled test: simulated cue' } }],
+  } }))
+  await expect(page.getByText('Replay session · Controlled test: simulated cue')).toBeVisible()
+
+  const queue = page.getByRole('region', { name: 'Ranked work' })
+  const top = queue.getByRole('listitem').first()
+  await expect(top).toContainText('Only pending work')
+  state = { ...current, revision: current.revision + 1, ranking: { ...current.ranking!, status: 'stale' } }
+  await expect(queue.getByText('Updating priorities. Showing the previous order.')).toBeVisible()
+  await expect(top).toContainText('Clear T1')
+  await expect(top).not.toContainText('Only pending work')
+  state = { ...current, revision: current.revision + 2 }
+  await expect(top).toContainText('Only pending work')
+})

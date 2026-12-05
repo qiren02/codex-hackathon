@@ -278,6 +278,16 @@ async function sendSharedCommand(path: string, sessionId: string, body: Record<s
   }
 }
 
+export async function readSessionLabel(sessionId: string, signal: AbortSignal): Promise<string | null> {
+  const query = new URLSearchParams({ session_id: sessionId, after: '0', limit: '1' })
+  const result = await readShared<unknown>(`/events?${query}`, signal)
+  if (!object(result) || result.session_id !== sessionId || !Array.isArray(result.events)) return null
+  const event = result.events[0]
+  if (!object(event) || event.type !== 'session_started' || !object(event.payload) ||
+      typeof event.payload.label !== 'string') return null
+  return event.payload.label.trim() || null
+}
+
 export async function readSnapshot(signal: AbortSignal): Promise<Snapshot> {
   return parseSnapshot(await readShared<unknown>('/state', signal))
 }

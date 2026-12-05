@@ -3,7 +3,7 @@ import type { ComponentRef } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { Html, OrbitControls } from '@react-three/drei'
 import { fixtureSnapshot } from './fixture'
-import { apiBase, checkInParty, newCommandId, projectSnapshot, readEvidence, readShared, readSnapshot,
+import { apiBase, checkInParty, newCommandId, projectSnapshot, readEvidence, readSessionLabel, readShared, readSnapshot,
   releaseDispatch, sendStaffAction, setStaffAvailability } from './adapter'
 import type { CommandResult, Evidence, VenueLayout } from './adapter'
 import { initialView, updateView } from './state'
@@ -62,6 +62,7 @@ function App() {
       : fixtureSnapshot('sample', false),
   })
   const [staffVisible, setStaffVisible] = useState(false)
+  const [sessionLabel, setSessionLabel] = useState<{ session: string; label: string } | null>(null)
   const [delivery, setDelivery] = useState<StaffActionableEvent | null>(null)
   const [cameraVersion, resetCamera] = useState(0)
   const [question, setQuestion] = useState('')
@@ -125,7 +126,17 @@ function App() {
   const tables = snapshot.tables ?? []
   const room = snapshot.venue?.room ?? { width: 12, depth: 9 }
   const entrance = snapshot.venue?.entrance
-  const sourceLabel = snapshot.raw?.mode === 'replay' ? 'CCTV replay'
+  const replaySession = snapshot.raw?.mode === 'replay' ? snapshot.sessionId : undefined
+  useEffect(() => {
+    if (!replaySession) return
+    const controller = new AbortController()
+    void readSessionLabel(replaySession, controller.signal).then(label => {
+      if (label && !controller.signal.aborted) setSessionLabel({ session: replaySession, label })
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [replaySession])
+  const sourceLabel = replaySession
+    ? sessionLabel?.session === replaySession ? `Replay session · ${sessionLabel.label}` : 'Replay session'
     : apiBase && !snapshot.raw ? 'Waiting for shared state' : 'Simulated fixture'
   const staff = snapshot.staff ?? []
   const tasks = snapshot.tasks ?? []
@@ -133,6 +144,7 @@ function App() {
   const owner = snapshot.raw?.owner_summary
   const agent = snapshot.raw?.agent
   const queueUnavailable = snapshot.ranking === null || snapshot.rankingStatus === 'unavailable'
+  const rankingRefreshing = snapshot.rankingStatus === 'stale' || snapshot.rankingStatus === 'pending'
   const openGuestLocations = new Set(snapshot.raw?.guest_requests?.filter(request => request.status === 'open').map(request => request.table_id))
   const sendStaffCommand = (action: StaffCommand) => sendStaffAction(action, snapshot.sessionId)
   function isOperatorLocked(action: string) {
@@ -164,7 +176,12 @@ function App() {
   const selected = tables.find(table => table.id === view.entityId)
   const decision = snapshot.ranking?.find(work => work.id === view.workId) ?? snapshot.unranked?.find(work => work.id === view.workId)
   const selectedTask = tasks.find(task => task.id === view.taskId)
-  const citedEvidence = selectedTask?.evidenceIds ?? decision?.evidenceIds ?? []
+  const citedEvidence = [...new Set(selectedTask?.evidenceIds ?? decision?.evidenceIds ?? [])]
+  if (selected?.evidenceId && citedEvidence.includes(selected.evidenceId)) {
+    citedEvidence.splice(citedEvidence.indexOf(selected.evidenceId), 1)
+    citedEvidence.unshift(selected.evidenceId)
+  }
+  const citationLabel = selectedTask ? 'Task evidence' : 'Decision evidence'
   const evidenceId = selected?.evidenceId
   const tableId = selected?.id
   const evidenceSession = snapshot.sessionId
@@ -245,7 +262,7 @@ function App() {
           <div>
             <section aria-label="Restaurant floor" className="floor" data-focus={view.entityId ?? 'overview'}>
               <div ref={setLabelLayer} className="table-label-layer" />
-              {labelLayer && (supportsWebGL ? <Canvas camera={{ position: [10, 11, 12], fov: 43 }}>
+              {labelLayer && (supportsWebGL ? <Canvas camera={{ position: [10, 11, 12], fov: 37 }}>
 
                 <color attach="background" args={['#142726']} />
                 <ambientLight intensity={1.6} />
@@ -253,7 +270,7 @@ function App() {
                 <FloorCamera version={cameraVersion} target={target} />
                 <FloorSurface width={room.width} depth={room.depth} />
                 {entrance && <group position={[entrance.position.x - room.width / 2, 0, entrance.position.z - room.depth / 2]}>
-                  <Html portal={{ current: labelLayer }} center position={[0, .5, 0]}>
+                  <Html portal={{ current: labelLayer }} center position={[0, 1.45, 0]} zIndexRange={[1, 0]}>
                     <span className="table-label">Entrance</span>
                   </Html>
                 </group>}
@@ -264,10 +281,12 @@ function App() {
                     onClick={event => { event.stopPropagation(); dispatch({ type: 'select', entityId: table.id, workId: null }) }}>
                     <TableFurniture seats={table.seats} width={width} depth={table.depth ?? 1.18}
                       selected={active} occupantCount={table.occupantCount} />
-                    <Html portal={{ current: labelLayer }} center position={[0, 1.35, 0]} style={{ pointerEvents: 'none' }}>
+                    <Html portal={{ current: labelLayer }} center position={[0, 1.2, 0]}
+                      zIndexRange={active ? [40, 31] : [30, 2]} style={{ pointerEvents: 'none' }}>
                       <div className={`table-label ${active ? 'selected' : ''} ${table.occupancy === 'Unmonitored' ? 'unmonitored' : ''}`}>
-                        <strong>{table.name} · {table.seats} seats</strong>
-                        <span>{table.occupancy} · {table.readiness}</span>
+                        <strong>{table.name} <small>{table.seats} seats</small></strong>
+                        <span>{table.occupancy}</span>
+                        <span>{table.readiness}</span>
                         {table.observationState && <span>{table.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</span>}
                         {table.clearingUnderway && <span>Assigned task · Clearing underway</span>}
                         {openGuestLocations.has(table.id) && <span>Guest assistance requested</span>}
@@ -313,14 +332,15 @@ function App() {
             {snapshot.holdReason && <p>{snapshot.holdReason}</p>}
             {agent && agent.status !== 'idle' && <p>Agent status · {agent.status}{agent.detail && ` · ${agent.detail}`}</p>}
             {connectionError && snapshot.ranking && <p>Showing the last accepted ranking.</p>}
-            {snapshot.rankingStatus && snapshot.rankingStatus !== 'current' && <p>Ranking {snapshot.rankingStatus}</p>}
+            {rankingRefreshing && <p role="status">Updating priorities. Showing the previous order.</p>}
+            {snapshot.rankingStatus && snapshot.rankingStatus !== 'current' && !rankingRefreshing && <p>Ranking {snapshot.rankingStatus}</p>}
             {snapshot.decidedAt && <p>Decided {snapshot.decidedAt}{snapshot.evaluatedRevision == null ? '' : ` · Evaluated revision ${snapshot.evaluatedRevision}`}</p>}
             {queueUnavailable && <p>Queue unavailable</p>}
             {!connectionError && snapshot.ranking?.length === 0 && (!snapshot.rankingStatus || snapshot.rankingStatus === 'current') && <p>No pending tasks</p>}
             <ol>{snapshot.ranking?.map(work => <li key={work.id}>
               <button aria-pressed={view.workId === work.id}
                 onClick={() => dispatch({ type: 'select', entityId: work.entityId, workId: work.id })}>
-                <strong>{work.title}</strong><span>{work.reason}</span>
+                <strong>{work.title}</strong>{!rankingRefreshing && <span>{work.reason}</span>}
               </button>
             </li>)}</ol>
             {!!snapshot.unranked?.length && <section className="details" aria-label="Unranked recommendations">
@@ -330,10 +350,18 @@ function App() {
                 <strong>{work.title}</strong><span>{work.holdReason ?? work.reason}</span>
               </button>)}
             </section>}
-            {snapshot.raw?.decisions?.filter(record => record.kind === 'hold' || record.choice === 'wait').slice(-3).map(record =>
-              <p key={record.decision_id}>Agent decision · {record.choice}: {record.reason}</p>)}
             {(selected || decision) && <section className="details" aria-label="Details">
               <h3>{selected?.name ?? 'Location unavailable'}</h3>
+              {!!citedEvidence.length && <div className="decision-evidence">
+                {citedEvidence.length === 1 ? <p>{citationLabel}: {citedEvidence[0]}</p> :
+                  <details className="table-observation">
+                    <summary>{citationLabel} · {citedEvidence.length} references</summary>
+                    <p>{citedEvidence.join(', ')}</p>
+                  </details>}
+                {citedEvidence.map(id =>
+                  <DecisionEvidence key={`${snapshot.sessionId}/${id}`} id={id} tableNames={tableNames} />)}
+              </div>}
+              {!citedEvidence.length && selected?.evidenceCrop && <img className="crop" src={apiBase + selected.evidenceCrop} alt={`Evidence for ${selected.name}`} />}
               {selected && <p>{selected.seats} seats · {selected.occupancy} · {selected.readiness}</p>}
               {selected?.observationState && <p>{selected.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</p>}
               {selected?.clearingUnderway && <p>Assigned task · Clearing underway</p>}
@@ -342,7 +370,10 @@ function App() {
               {snapshot.raw?.feed && <p>Feed {snapshot.raw.feed.status}</p>}
               {selected?.provenance && <p>Table observation source {selected.provenance}</p>}
               {selectedEvidence && <p>Camera {selectedEvidence.camera_id} · Source time {selectedEvidence.video_time_s.toFixed(1)} s · {selectedEvidence.source_kind}</p>}
-              {selected?.evidenceCrop && <img className="crop" src={apiBase + selected.evidenceCrop} alt={`Evidence for ${selected.name}`} />}
+              {!!citedEvidence.length && selected?.evidenceCrop && <details className="table-observation">
+                <summary>Latest table observation crop</summary>
+                <img className="crop" src={apiBase + selected.evidenceCrop} alt={`Evidence for ${selected.name}`} />
+              </details>}
               {selected && !decision && !view.taskId && [...(snapshot.ranking ?? []), ...(snapshot.unranked ?? [])]
                 .filter(work => work.entityId === selected.id).map(work =>
                   <button key={work.id} onClick={() => dispatch({ type: 'select', entityId: selected.id, workId: work.id })}>
@@ -360,16 +391,13 @@ function App() {
                 {selectedTask.physicalOutcome && <p>Physical outcome: {selectedTask.physicalOutcome.status.replaceAll('_', ' ')}
                   {selectedTask.physicalOutcome.provenance === 'simulation' && ' · simulated'}</p>}
               </>}
-              {!!citedEvidence.length && <div className="decision-evidence">
-                <p>{selectedTask ? 'Task' : 'Decision'} evidence: {citedEvidence.join(', ')}</p>
-                {[...new Set(citedEvidence)].map(id =>
-                  <DecisionEvidence key={`${snapshot.sessionId}/${id}`} id={id} tableNames={tableNames} />)}
-              </div>}
               {decision && !decision.verification && <p>Independent verification not run.</p>}
               {decision?.holdReason && <p>Hold reason: {decision.holdReason}</p>}
               {decision?.verification && <p>{decision.verification.origin === 'test_harness' ? 'Fixture verdict' : 'Evidence verdict'}: {decision.verification.verdict}</p>}
-              {decision && <p>{decision.reason}</p>}
+              {decision && !rankingRefreshing && <p>{decision.reason}</p>}
             </section>}
+            {snapshot.raw?.decisions?.filter(record => record.kind === 'hold' || record.choice === 'wait').slice(-3).map(record =>
+              <p key={record.decision_id}>Agent decision · {record.choice}: {record.reason}</p>)}
           </section>
           <section className="queue" aria-label="Staff work" hidden={!staffVisible}>
             <StaffPanel sessionId={snapshot.sessionId} revision={snapshot.revision} refreshVersion={refreshVersion}
