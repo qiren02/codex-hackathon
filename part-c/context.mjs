@@ -295,9 +295,9 @@ export function contextualOperations({client, model, clock = Date.now, onRanked}
     }
 
     if ((published || notify) && onRanked && !work.signal.aborted) {
+      pending.notify ??= event;
       const accepted = await client.state();
       if (accepted.session_id !== work.id) return;
-      pending.notify ??= event;
       await onRanked({state: accepted, event: pending.notify});
       const after = await client.state();
       if (after.session_id !== work.id) return;

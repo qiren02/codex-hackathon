@@ -241,3 +241,36 @@ test('a failed contextual proposal has two retry attempts before waiting for new
   await worker.idle();
   assert.equal(attempts, 3);
 });
+
+test('assignment is reconsidered when reading a newly accepted ranking fails', async () => {
+  const fixture = createFixture();
+  let readsAfterRanking;
+  let assignmentAttempts = 0;
+  const client = new StateClient('http://fixture.local', {
+    fetchImpl(url, init) {
+      if (url.pathname === '/decisions' && JSON.parse(init.body).kind === 'ranking') {
+        readsAfterRanking = 0;
+      }
+      if (url.pathname === '/state' && readsAfterRanking !== undefined && ++readsAfterRanking === 2) {
+        throw new Error('Accepted ranking snapshot unavailable');
+      }
+      if (url.pathname.endsWith('/assign')) assignmentAttempts++;
+      return fixture.fetch(url, init);
+    },
+  });
+  const scenario = await contextWorld(client);
+  const model = scriptedModel(() => assert.fail('One pending candidate needs no inference'));
+  const worker = createPartCWorker({client, model});
+  await scenario.inputs.write('/dispatch/hold', {hold: false});
+  await worker.poll();
+  await worker.idle();
+  await scenario.markClearing('tbl_01');
+  await worker.poll();
+  await assert.rejects(worker.idle(), /accepted ranking snapshot unavailable/i);
+  assert.equal(assignmentAttempts, 0);
+
+  await worker.poll();
+  await worker.idle();
+  assert.equal((await client.state()).ranking.status, 'current');
+  assert.equal(assignmentAttempts, 1);
+});
