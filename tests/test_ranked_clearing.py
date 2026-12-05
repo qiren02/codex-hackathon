@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -23,9 +25,9 @@ class Service:
         self.session_id = None
 
     def start(self, **fields):
-        self.session_id = self.write("/sessions", expected=201, venue_id="venue_oshxona",
-                                     mode="fixture", label="F1 test", initial_dispatch_hold=True,
-                                     **fields)["session_id"]
+        defaults = {"venue_id": "venue_oshxona", "mode": "fixture", "label": "F1 test",
+                    "initial_dispatch_hold": True}
+        self.session_id = self.write("/sessions", expected=201, **{**defaults, **fields})["session_id"]
 
     def write(self, path, expected=200, **fields):
         scope = {"session_id": self.session_id} if self.session_id else {}
@@ -70,7 +72,7 @@ class Service:
         return self.write("/decisions", decision_id=decision_id, kind=kind, choice=choice,
                           reason=reason, evidence_ids=list(evidence_ids), depends_on=depends_on,
                           model_output={}, inputs_digest="sha256:" + "0"*64,
-                          decided_at="2026-12-05T04:00:00Z", **{"status": "ok", **fields})
+                          **{"decided_at": "2026-12-05T04:00:00Z", "status": "ok", **fields})
 
     def propose(self, table_id, evidence_id, number, *, expected=200):
         incident_id = next(incident["incident_id"] for incident in self.state()["incidents"]
@@ -143,3 +145,221 @@ def test_party_of_four_reranks_held_clearing_then_release_allows_one_assignment(
     assert state["tasks"][0]["candidate_id"] == cnd_02
     assert state["tasks"][0]["verification"]["provenance"] == "simulation"
     assert state["ranking"]["status"] == "stale"
+
+
+def test_f1_and_f1b_run_the_matched_world_and_compare_clearing_orders(service):
+    from floormind.ranked_demo import run_ranked_fixture
+
+    runs = []
+    for fixture in ("f1", "f1b"):
+        run = run_ranked_fixture(service.client, fixture, evidence_root=service.evidence_root)
+        service.session_id = run.session_id
+        state = service.state()
+        history = service.client.get("/events", params={"session_id": run.session_id, "limit": 100}).json()["events"]
+        after = history[-1]["cursor"]
+        history += service.client.get("/events", params={"session_id": run.session_id, "after": after}).json()["events"]
+        rankings = [event["payload"] for event in history
+                    if event["type"] == "decision_recorded" and event["payload"]["ranking_published"]]
+        tables = {candidate["candidate_id"]: candidate["table_id"] for candidate in state["candidates"]}
+        assert [tables[item["candidate_id"]] for item in rankings[0]["items"]] == ["tbl_01", "tbl_02"]
+        contextual_order = [tables[item["candidate_id"]] for item in rankings[1]["items"]]
+        assigned = [event["payload"] for event in history if event["type"] == "task_assigned"]
+        assert [task["assignee_staff_id"] for task in assigned] == ["stf_aisha", "stf_ben"]
+        assert assigned[0]["table_id"] == contextual_order[0]
+        assert assigned[1]["table_id"] == contextual_order[1]
+        assert all(staff["eligible_for_new_task"] for staff in state["staff"])
+        first = state["tasks"][0]
+        assert first["assignee_staff_id"] == "stf_aisha"
+        by_table = {task["table_id"]: task for task in state["tasks"]}
+        assert by_table["tbl_01"]["status"] == "unresolved"
+        assert by_table["tbl_02"]["status"] == "resolved"
+        assert by_table["tbl_02"]["physical_outcome"]["provenance"] == "simulation"
+        assert state["ranking"]["candidate_ids"] == []
+        runs.append((run, contextual_order, state))
+
+    f1, f1_order, f1_state = runs[0]
+    f1b, f1b_order, f1b_state = runs[1]
+    assert f1_order == ["tbl_02", "tbl_01"]
+    assert f1b_order == ["tbl_01", "tbl_02"]
+    assert f1.session_id != f1b.session_id
+    for left, right in zip(f1.steps, f1b.steps, strict=True):
+        if left["body"].get("table_id") == "tbl_03" and left["body"].get("kind") == "table_observation":
+            assert (left["body"]["readiness"], right["body"]["readiness"]) == ("unknown", "ready")
+            assert {**left["body"], "readiness": "ready", "reason": "tabletop_clear"} == right["body"]
+        else:
+            assert left == right
+    assert [table["capacity"] for table in f1_state["tables"]] == [2, 4, 4, 2]
+    assert [table["occupancy"] for table in f1_state["tables"]] == [
+        table["occupancy"] for table in f1b_state["tables"]
+    ]
+
+
+def test_invalid_and_late_rankings_leave_the_last_valid_order_inspectable(service):
+    service.start()
+    evidence = service.table("tbl_01", 1, "needs_clearing")
+    candidate = service.propose("tbl_01", evidence, 1)["candidate_id"]
+    ordering = [(candidate, "First clearing job", evidence)]
+    service.rank(ordering, "dec_valid", ("tbl_01",))
+    ranking = service.state()["ranking"]
+
+    assert not service.rank(ordering, "dec_failed", ("tbl_01",), status="failed")["ranking_published"]
+    assert not service.rank(ordering, "dec_bad_time", ("tbl_01",), decided_at=None)["ranking_published"]
+    assert not service.rank(ordering * 2, "dec_repeated", ("tbl_01",))["ranking_published"]
+    assert service.state()["ranking"] == ranking
+
+    stale = ranking["depends_on"]
+    service.write("/host/parties", source="host", size=4, status="waiting")
+    assert not service.decision(
+        "dec_late", stale, kind="ranking", choice="rank_pending", evidence_ids=[evidence],
+        candidate_ids=[candidate], items=ranking["items"],
+    )["ranking_published"]
+    state = service.state()
+    assert [(item["decision_id"], item["status"]) for item in state["decisions"][-4:]] == [
+        ("dec_failed", "failed"), ("dec_bad_time", "invalid"), ("dec_repeated", "invalid"), ("dec_late", "late"),
+    ]
+    assert state["ranking"] == {**ranking, "status": "stale"}
+    assert not state["tasks"]
+
+
+def test_clearing_outcome_can_use_still_fresh_ready_evidence_after_same_state_refresh(service):
+    service.start()
+    service.write("/staff/checkins", staff_id="stf_aisha", name="Aisha", role="server", status="in")
+    dirty = service.table("tbl_01", 1, "needs_clearing")
+    candidate = service.propose("tbl_01", dirty, 1)["candidate_id"]
+    service.verify(candidate, "tbl_01", dirty, 1)
+    service.rank([(candidate, "Clear the two-top", dirty)], "dec_assign", ("tbl_01",))
+    service.write("/dispatch/hold", hold=False, reason="Release")
+    task = service.assign(candidate, "dec_assign", service.deps("tbl_01"))["task_id"]
+    service.write(f"/tasks/{task}/ack", staff_id="stf_aisha")
+    assert service.state()["tables"][0]["operational_status"] == "clearing_underway"
+    service.write(f"/tasks/{task}/report-done", staff_id="stf_aisha", outcome="done")
+    assert service.state()["staff"][0]["eligible_for_new_task"]
+    assert service.propose("tbl_01", dirty, 2, expected=422)["reasons"] == ["duplicate_task"]
+
+    ready = service.table("tbl_01", 3, "ready")
+    wrong_table = service.table("tbl_02", 3, "ready")
+    service.table("tbl_01", 4, "ready")
+    for unsuitable in (dirty, wrong_table):
+        rejected = service.write(f"/tasks/{task}/resolve", evidence_id=unsuitable, expected=422)
+        assert rejected["reasons"] == ["evidence_not_current"]
+    result = service.write(f"/tasks/{task}/resolve", evidence_id=ready)
+    assert result["status"] == "resolved"
+    assert result["physical_outcome"]["evidence_id"] == ready
+    assert result["physical_outcome"]["provenance"] == "simulation"
+
+
+def test_verifier_cannot_rebind_a_preexisting_ready_frame_to_needs_clearing(service):
+    service.start()
+    old_ready = service.table("tbl_01", 1, "ready")
+    dirty = service.table("tbl_01", 2, "needs_clearing")
+    candidate = service.propose("tbl_01", dirty, 1)["candidate_id"]
+    verdict = service.verify(candidate, "tbl_01", old_ready, 1, expected=422)
+    assert verdict["reasons"] == ["evidence_not_current"]
+    assert service.state()["candidates"][0]["verification"] is None
+
+
+def two_candidates(service):
+    service.start(initial_dispatch_hold=False)
+    service.write("/staff/checkins", staff_id="stf_aisha", name="Aisha", role="server", status="in")
+    first = service.table("tbl_01", 1, "needs_clearing")
+    second = service.table("tbl_02", 2, "needs_clearing")
+    return service.propose("tbl_01", first, 1)["candidate_id"], service.propose("tbl_02", second, 2)["candidate_id"], first, second
+
+
+def test_concurrent_assignments_cannot_double_book_one_server(service):
+    first, second, first_evidence, second_evidence = two_candidates(service)
+    service.verify(first, "tbl_01", first_evidence, 1)
+    service.verify(second, "tbl_02", second_evidence, 2)
+    service.rank([(first, "Older work", first_evidence), (second, "Second job", second_evidence)],
+                 "dec_assign", ("tbl_01", "tbl_02"))
+    depends_on = service.deps("tbl_01", "tbl_02")
+    ready = Barrier(2)
+
+    def race(candidate):
+        ready.wait(timeout=5)
+        return service.client.post(f"/candidates/{candidate}/assign", json={
+            "session_id": service.session_id, "command_id": f"cmd_race_{candidate}",
+            "staff_id": "stf_aisha", "decision_id": "dec_assign", "depends_on": depends_on,
+        })
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        responses = sorted(workers.map(race, (first, second)), key=lambda response: response.status_code)
+    assert [response.status_code for response in responses] == [200, 422]
+    assert responses[1].json()["reasons"] == ["staff_busy"]
+    assert len(service.state()["tasks"]) == 1
+
+
+def test_refresh_preserves_a_current_verdict_but_never_renews_the_checked_frame(service):
+    first, second, first_evidence, second_evidence = two_candidates(service)
+    ranking = [(first, "Older work", first_evidence), (second, "Second job", second_evidence)]
+    service.rank(ranking, "dec_unverified", ("tbl_01", "tbl_02"))
+    assert service.assign(first, "dec_unverified", service.deps("tbl_01", "tbl_02"),
+                          expected=422)["reasons"] == ["verification_required"]
+
+    service.verify(first, "tbl_01", first_evidence, 1)
+    service.verify(second, "tbl_02", second_evidence, 2)
+    service.rank(ranking, "dec_verified", ("tbl_01", "tbl_02"))
+    depends_on = service.deps("tbl_01", "tbl_02")
+    service.table("tbl_01", 15, "needs_clearing")
+    service.table("tbl_02", 15, "needs_clearing")
+    assert service.deps("tbl_01", "tbl_02") == depends_on
+    result = service.assign(first, "dec_verified", depends_on)
+    assert result["result"] == "assigned"
+
+    service.table("tbl_02", 18, "needs_clearing")
+    service.rank([ranking[1]], "dec_expired_proof", ("tbl_02",))
+    assert service.assign(second, "dec_expired_proof", service.deps("tbl_02"),
+                          expected=422)["reasons"] == ["verification_required"]
+    waiting = service.state()["candidates"][1]
+    assert (waiting["status"], waiting["hold_reason"]) == ("pending", "verification_required")
+    assert waiting["verification"]["checked_evidence_ids"] == [second_evidence]
+
+
+def test_party_correction_and_ready_alternative_invalidate_but_unrelated_tables_do_not(service):
+    first, second, first_evidence, second_evidence = two_candidates(service)
+    service.verify(first, "tbl_01", first_evidence, 1)
+    service.verify(second, "tbl_02", second_evidence, 2)
+    service.table("tbl_03", 3, "unknown")
+    party = service.write("/host/parties", size=2, status="waiting", source="host")
+    both = [(second, "Choose four-top", second_evidence), (first, "Choose two-top", first_evidence)]
+    service.rank(both, "dec_party_of_two", ("tbl_01", "tbl_02", "tbl_03", "tbl_04"))
+    old_stamps = service.state()["ranking"]["depends_on"]
+    service.write("/host/parties", size=2, status="waiting", source="host", party_id=party["party_id"])
+    assert service.state()["ranking"]["status"] == "current"
+
+    service.write("/host/parties", size=4, status="waiting", source="host", party_id=party["party_id"])
+    assert service.state()["ranking"]["status"] == "stale"
+    assert service.assign(second, "dec_party_of_two", old_stamps, expected=422)["reasons"] == ["stale_decision"]
+    current = ("tbl_01", "tbl_02", "tbl_03")
+    assert service.rank(both, "dec_party_of_four", current)["ranking_published"]
+    before_alt = service.state()["ranking"]
+    service.table("tbl_04", 4, "ready")
+    assert service.state()["ranking"] == before_alt
+
+    service.table("tbl_03", 5, "ready")
+    assert service.state()["ranking"]["status"] == "stale"
+    assert service.assign(second, "dec_party_of_four", before_alt["depends_on"],
+                          expected=422)["reasons"] == ["stale_decision"]
+    assert service.rank(both[::-1], "dec_ready_alt", current)["ranking_published"]
+    assert service.assign(first, "dec_ready_alt", service.deps(*current))["result"] == "assigned"
+
+
+def test_obsolete_pending_clearing_cancels_and_fixture_verification_is_refused_in_replay(service):
+    service.start(initial_dispatch_hold=False)
+    evidence = service.table("tbl_01", 1, "needs_clearing")
+    candidate = service.propose("tbl_01", evidence, 1)["candidate_id"]
+    service.verify(candidate, "tbl_01", evidence, 1)
+    service.rank([(candidate, "Clear the two-top", evidence)], "dec_assign", ("tbl_01",))
+    previous = service.state()["ranking"]["depends_on"]
+    service.table("tbl_01", 2, "ready")
+    state = service.state()
+    assert state["candidates"][0]["status"] == "cancelled"
+    assert not state["tables"][0]["open_candidate_ids"]
+    assert state["ranking"]["status"] == "stale"
+    assert service.assign(candidate, "dec_assign", previous, expected=422)["reasons"] == ["not_pending"]
+    assert not service.state()["tasks"]
+
+    service.start(mode="replay", replay_id="oshxona_202812")
+    rejected = service.verify(candidate, "tbl_01", evidence, 2, expected=422)
+    assert rejected["reasons"] == ["simulation_not_allowed"]
+    assert not service.state()["tasks"]

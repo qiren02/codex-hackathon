@@ -1,9 +1,11 @@
 """Transactional Part A command gates for ranked work."""
 
 from copy import deepcopy
-from datetime import datetime
 
-from .decisions import contextual_tables, dependencies_match, description, evidence_ids_valid, identifier, record_decision
+from .decisions import (
+    contextual_tables, dependencies_match, description, evidence_ids_valid, identifier, record_decision,
+    timezone_timestamp,
+)
 from .state import Rejected, timestamp
 from .task_lifecycle import (
     BLOCKED_VIEW, BUSY, OPEN, assignment_staff, by_id, commit_assignment, current_evidence, decision_for,
@@ -60,8 +62,7 @@ def verification_usable(tx, candidate, table):
         verdict is not None and verdict["verdict"] == "supported"
         and verdict["checked_table_rev"] == table["table_rev"]
         and clearing_facts(table) and clearing_evidence(tx, table) is not None
-        and all(current_evidence(tx, ref, table["table_id"]) is not None
-                for ref in verdict["checked_evidence_ids"])
+        and all(current_checked_evidence(tx, ref, table) for ref in verdict["checked_evidence_ids"])
     )
 
 
@@ -191,6 +192,11 @@ def assign_clearing(tx, body, candidate_id, policy):
     return commit_assignment(tx, candidate, decision, staff, evidence)
 
 
+def current_checked_evidence(tx, evidence_id, table):
+    evidence = current_evidence(tx, evidence_id, table["table_id"])
+    return evidence is not None and evidence["video_time_s"] >= table["state_since_video_s"]
+
+
 def verify_candidate(tx, body, candidate_id):
     origin = body.get("origin")
     if origin == "test_harness" and tx.state["mode"] != "fixture":
@@ -214,21 +220,16 @@ def verify_candidate(tx, body, candidate_id):
     table = tx.table(table_id)
     refs = body.get("checked_evidence_ids")
     checked_rev = body.get("checked_table_rev")
-    checked_at = body.get("checked_at")
-    try:
-        at = datetime.fromisoformat(checked_at)
-    except (TypeError, ValueError):
-        at = None
     if (origin not in ("test_harness", "independent_runtime")
             or verdict not in ("supported", "contradicted", "insufficient", "unavailable")
             or not description(body.get("verifier_id")) or not isinstance(body.get("notes"), str)
-            or at is None or at.utcoffset() is None
+            or not timezone_timestamp(body.get("checked_at"))
             or type(checked_rev) is not int or checked_rev != table["table_rev"]
             or not evidence_ids_valid(tx, refs, table_id)
             or len(refs) != len(set(refs))):
         raise Rejected("invalid_verification")
     if verdict in ("supported", "contradicted") and (
-        not refs or not all(current_evidence(tx, ref, table_id) is not None for ref in refs)
+        not refs or not all(current_checked_evidence(tx, ref, table) for ref in refs)
     ):
         raise Rejected("evidence_not_current")
     actor, provenance = ("fixture", "simulation") if origin == "test_harness" else ("verifier", "inferred")

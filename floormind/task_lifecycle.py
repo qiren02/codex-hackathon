@@ -135,9 +135,13 @@ def outcome_evidence(tx, task, evidence_id):
     evidence = current_evidence(tx, evidence_id, table["table_id"])
     baseline_id = tx.runtime.get("task_baselines", {}).get(task["task_id"])
     baseline = bound_evidence(tx, baseline_id, table["table_id"])
-    if (evidence is None or baseline is None or table["stale"] or table["reason"] in BLOCKED_VIEW
+    if evidence is None:
+        raise Rejected("evidence_not_current")
+    ready_reading = tx.runtime.get("ready_evidence", {}).get(table["table_id"], {}).get(evidence_id, {})
+    observed_ready = table["evidence_id"] == evidence_id or ready_reading.get("table_rev") == table["table_rev"]
+    if (baseline is None or table["stale"] or table["reason"] in BLOCKED_VIEW
             or table["occupancy"] != "vacant" or table["readiness"] != "ready"
-            or table["evidence_id"] != evidence_id or evidence["video_time_s"] <= task["created_video_s"]
+            or not observed_ready or evidence["video_time_s"] <= task["created_video_s"]
             or not newer_frame(evidence, baseline)):
         raise Rejected("evidence_not_current")
     return evidence

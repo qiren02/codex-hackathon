@@ -1,5 +1,8 @@
 """Immutable agent decision records and validated ranking publication."""
 
+import re
+from datetime import datetime
+
 from .state import Rejected
 from .task_lifecycle import bound_evidence, by_id
 
@@ -10,6 +13,13 @@ def identifier(value, prefix):
 
 def description(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def timezone_timestamp(value):
+    try:
+        return datetime.fromisoformat(value).utcoffset() is not None
+    except (TypeError, ValueError):
+        return False
 
 
 def evidence_ids_valid(tx, ids, table_id=None):
@@ -83,7 +93,11 @@ def record_decision(tx, body):
     status = submitted_status
     if status == "ok":
         incident_id = body.get("incident_id")
+        digest = body.get("inputs_digest")
         if (not description(body.get("choice")) or not description(body.get("reason"))
+                or not timezone_timestamp(body.get("decided_at"))
+                or not isinstance(digest, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None
+                or "model_output" not in body
                 or not evidence_ids_valid(tx, body.get("evidence_ids"))
                 or (incident_id is not None and by_id(tx, "incidents", "incident_id", incident_id) is None)):
             status = "invalid"
