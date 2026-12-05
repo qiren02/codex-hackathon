@@ -55,7 +55,7 @@ async function timedCase(client, name, options = {}) {
     const task = state.tasks.find(item => item.task_type === 'readiness_check');
     if (!task) throw new Error('Supported T1 cue did not create a readiness task.');
     await worldRun.inputs.write(`/tasks/${task.task_id}/report-done`, {
-      staff_id: task.assignee_staff_id, outcome: 'ready', note: 'Fixture staff report',
+      staff_id: task.assignee_staff_id, outcome: 'table_ready', note: 'Fixture staff report',
     });
     await settle(worker);
     state = await client.state();
@@ -257,7 +257,7 @@ export async function rehearseIntegratedDemo({client, model = rehearsalModel()} 
   if (owner.status !== 'available' || sparseOwner.status !== 'insufficient_evidence') {
     throw new Error('Owner summary fixture did not report both supported and insufficient evidence states.');
   }
-  if (supported.observed.staff_report?.outcome !== 'ready'
+  if (supported.observed.staff_report?.outcome !== 'table_ready'
       || supported.observed.physical_outcome?.status !== 'resolved'
       || supported.observed.staff_report.outcome === supported.observed.physical_outcome.status) {
     throw new Error('T1 staff report and later physical outcome were not recorded separately.');

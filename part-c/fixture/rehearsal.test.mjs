@@ -30,7 +30,7 @@ test('integrated rehearsal scores timed holds, paired ranking, reassignment, out
   assert.equal(record.outcomes.staff_report.status, 'reported_done');
   assert.equal(record.outcomes.physical.status, 'resolved');
   assert.notEqual(record.outcomes.staff_report.outcome, record.outcomes.physical.status);
-  assert.equal(record.completed_t1_outcome.staff_report.outcome, 'ready');
+  assert.equal(record.completed_t1_outcome.staff_report.outcome, 'table_ready');
   assert.equal(record.completed_t1_outcome.physical.status, 'resolved');
   assert.equal(record.owner.full.status, 'available');
   assert.equal(record.owner.sparse.status, 'insufficient_evidence');
