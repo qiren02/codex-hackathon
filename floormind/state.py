@@ -26,8 +26,8 @@ class Rejected(Exception):
         self.payload = payload
 
 
-class AssignmentRejected(Rejected):
-    """The clock advanced past an assignment gate during the transaction."""
+class CommitRejected(Rejected):
+    """The clock advanced past a deadline or feed freshness gate."""
 
 
 class Store:
@@ -110,7 +110,7 @@ class Transaction:
         self.clock = clock
         self.now = clock()
         self.received_at = self.now if received_at is None else received_at
-        self.assignment_pending = False
+        self.requires_playing_feed = False
         self.assignment_deadline = None
         self.state = json.loads(row["state"]) if row else None
         self.runtime = json.loads(row["runtime"]) if row else {}
@@ -208,11 +208,11 @@ class Transaction:
     def check_assignment_deadline(self):
         now = self.clock()
         if self.assignment_deadline is not None and now >= self.assignment_deadline:
-            raise AssignmentRejected("expired")
+            raise CommitRejected("expired")
         return now
 
     @contextmanager
-    def command(self, *, validate_assignment):
+    def command(self, *, validate_playing_feed):
         state = json.dumps(self.state)
         runtime = json.dumps(self.runtime)
         events = deepcopy(self.events)
@@ -220,11 +220,11 @@ class Transaction:
         self.db.execute("SAVEPOINT command")
         try:
             yield
-            if self.assignment_pending:
-                # Keep all writes provisional until the final check, so a late
-                # assignment can roll back the snapshot, audit events and response.
+            if self.requires_playing_feed:
+                # Keep the snapshot, events and response provisional until the
+                # last wall-clock check before commit.
                 self.persist()
-                validate_assignment(self, self.check_assignment_deadline())
+                validate_playing_feed(self, self.check_assignment_deadline())
                 self.db.commit()
         except Rejected:
             self.db.execute("ROLLBACK TO command")
@@ -234,7 +234,7 @@ class Transaction:
             self.changed = changed
             raise
         finally:
-            self.assignment_pending = False
+            self.requires_playing_feed = False
             self.assignment_deadline = None
             if self.db.in_transaction:
                 self.db.execute("RELEASE command")

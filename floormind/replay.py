@@ -51,7 +51,7 @@ class TableReading:
     complete_departure: bool = False
     seated_tracks: frozenset[int] | None = None
     moving_tracks: frozenset[int] = frozenset()
-    tabletop_visible: bool = True
+    tabletop_visible: bool | None = True
     dishes_detected: bool = False
     positive_readiness: bool = False
 
@@ -106,6 +106,10 @@ class TableStabilizer:
             return updates
         self.blocked = False
 
+        tabletop_blocked = reading.tabletop_visible is False
+        if tabletop_blocked and self.cue_active:
+            updates.append(self.invalidate("view_blocked"))
+
         if reading.seated is True:
             self.empty_since = None
             self.departure_since = None
@@ -128,7 +132,7 @@ class TableStabilizer:
         self.seated_tracks.clear()
         if self.empty_since is None:
             self.empty_since = source_s
-        if self.occupancy == "occupied" and reading.complete_departure and not self.cue_active:
+        if self.occupancy == "occupied" and reading.complete_departure and not (self.cue_active or tabletop_blocked):
             if self.departure_since is None:
                 self.departure_since = source_s, seen_at
             departure_s, departure_at = self.departure_since
@@ -147,12 +151,12 @@ class TableStabilizer:
         return updates
 
     def vacant_readiness(self, source_s, reading):
-        if self.readiness_mode != "detect":
-            return "unknown", "readiness_not_assessed"
-        if not reading.tabletop_visible:
+        if reading.tabletop_visible is False:
             self.readiness_since = None
             return "unknown", "tabletop_blocked"
-        if not reading.dishes_detected and not reading.positive_readiness:
+        if self.readiness_mode != "detect":
+            return "unknown", "readiness_not_assessed"
+        if reading.tabletop_visible is None or not (reading.dishes_detected or reading.positive_readiness):
             self.readiness_since = None
             return "unknown", "dishes_unsure"
         candidate = ("needs_clearing", "dishes_detected") if reading.dishes_detected else ("ready", "tabletop_clear")
@@ -165,7 +169,7 @@ class TableStabilizer:
     def withdraw_unconfirmed_readiness(self, source_s, reading):
         if self.occupancy != "vacant" or self.readiness == "unknown":
             return []
-        reason = "dishes_unsure" if reading.tabletop_visible else "tabletop_blocked"
+        reason = "tabletop_blocked" if reading.tabletop_visible is False else "dishes_unsure"
         return [self.fact("unknown", reason, source_s, reading)]
 
     def seated_hold_met(self, source_s, reading):

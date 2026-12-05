@@ -209,6 +209,35 @@ def test_complete_departure_is_cued_before_vacancy_and_returns_invalidate_it(tmp
         assert all((tmp_path / path).is_file() for path in record["files"].values())
 
 
+def test_tabletop_obstruction_invalidates_a_departure_cue_without_resetting_vacancy(tmp_path):
+    venue = json.loads((ROOT / "venues/venue_oshxona.json").read_text())
+    venue["camera"]["readiness_mode"] = "detect"
+    start = datetime(2026, 12, 5, 4, tzinfo=timezone.utc)
+    visibility = {6: False, 7: False, 9: False, 10: None, 12: False, 16: False}
+
+    with observed_worker(tmp_path, venue) as (worker, observations):
+        for second in range(17):
+            reading = TableReading(seated=second < 6, confidence=0.9, complete_departure=second >= 6,
+                                   tabletop_visible=visibility.get(second, True))
+            frame = Frame(second, second, Image.new("RGB", (1272, 720), (second, 42, 42)))
+            worker.observe(frame, second, {TABLE: reading}, seen_at=start + timedelta(seconds=second))
+
+    assert [(body["kind"], body["video_time_s"]) for body in observations] == [
+        ("table_observation", 5), ("likely_departure", 11), ("likely_departure_invalidated", 12),
+        ("likely_departure", 14), ("likely_departure_invalidated", 16), ("table_observation", 16),
+    ]
+    occupied, first_cue, blocked, next_cue, blocked_again, vacancy = observations
+    assert occupied["occupancy"] == "occupied"
+    assert first_cue["cue_started_at"] == "2026-12-05T04:00:10Z"
+    assert next_cue["cue_started_at"] == "2026-12-05T04:00:13Z"
+    assert blocked["reason"] == blocked_again["reason"] == "view_blocked"
+    assert blocked["invalidates_observation_id"] == first_cue["observation_id"]
+    assert blocked_again["invalidates_observation_id"] == next_cue["observation_id"]
+    assert (vacancy["occupancy"], vacancy["readiness"], vacancy["reason"]) == (
+        "vacant", "unknown", "tabletop_blocked",
+    )
+
+
 def test_replay_paces_corrected_source_time_and_restarts_with_fresh_state(tmp_path):
     from fastapi.testclient import TestClient
 

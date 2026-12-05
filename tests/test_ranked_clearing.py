@@ -97,9 +97,9 @@ class Service:
                              **{"candidate_ids": [candidate_id for candidate_id, _, _ in candidates],
                                 "items": items, **fields})
 
-    def verify(self, candidate_id, table_id, evidence_id, number, **fields):
+    def verify(self, candidate_id, table_id, evidence_id, number, *, origin="test_harness", **fields):
         return self.write(f"/candidates/{candidate_id}/verification",
-                          verification_id=f"vrf_{number}", verdict="supported", origin="test_harness",
+                          verification_id=f"vrf_{number}", verdict="supported", origin=origin,
                           verifier_id="test", checked_evidence_ids=[evidence_id],
                           checked_table_rev=self.deps(table_id)["table_rev"][table_id],
                           checked_at="2026-12-05T04:00:00Z", notes="Test verdict", **fields)

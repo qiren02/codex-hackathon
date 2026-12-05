@@ -338,7 +338,9 @@ def register_operations(app, add_command, policy):
         return run_task(tx, body, task_id, "report_done", report_clearing_done)
 
     def resolve(tx, body, task_id):
-        return run_task(tx, body, task_id, "resolve", lambda tx, body, task: resolve_clearing(tx, body, task, policy))
+        result = run_task(tx, body, task_id, "resolve", lambda tx, body, task: resolve_clearing(tx, body, task, policy))
+        tx.requires_playing_feed = True
+        return result
 
     def unresolve(tx, body, task_id):
         return run_task(tx, body, task_id, "unresolve", unresolve_clearing)

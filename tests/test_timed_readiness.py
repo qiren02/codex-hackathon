@@ -1,7 +1,9 @@
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta
+from pathlib import Path
 from threading import Event
 from time import monotonic
 from uuid import uuid4
@@ -452,6 +454,72 @@ def test_assignment_rechecks_feed_after_policy(tmp_path, wall_clock, pending):
         assert [event["type"] for event in log if event["type"] in (
             "feed_status_changed", "likely_departure_invalidated", rejection,
         )] == ["feed_status_changed", "likely_departure_invalidated", rejection]
+
+
+@pytest.mark.parametrize("task_type", ["readiness_check", "clear_table"])
+def test_physical_resolution_cannot_commit_after_feed_freezes(tmp_path, wall_clock, task_type):
+    class SlowPolicy:
+        def can_propose(self, context):
+            return []
+
+        def can_assign(self, context):
+            return []
+
+        def can_resolve(self, context):
+            wall_clock.advance(2)
+            return []
+
+    layout_file = Path(__file__).resolve().parents[1] / "venues" / "venue_oshxona.json"
+    layout = json.loads(layout_file.read_text())
+    layout["camera"]["readiness_mode"] = "detect"
+    (tmp_path / layout_file.name).write_text(json.dumps(layout))
+    root = tmp_path / "evidence"
+    app = create_app(":memory:", venues_dir=tmp_path, clock=wall_clock, evidence_root=root,
+                     operation_policy=SlowPolicy())
+    with TestClient(app) as client:
+        service = Service(client, root)
+        body = prepare_replay_cue(service)
+
+        def observe_vacant(video_time, readiness, reason):
+            evidence = service.evidence(REPLAY_TABLE, video_time, source_kind="camera_real")
+            service.write("/observations", actor="perception", provenance="observed", kind="table_observation",
+                          table_id=REPLAY_TABLE, video_time_s=video_time, evidence_id=evidence,
+                          occupancy="vacant", occupant_count=0, readiness=readiness, reason=reason, confidence=0.95)
+            return evidence
+
+        if task_type == "readiness_check":
+            cue = service.write("/observations", **body)
+            assigned = service.write("/actions", **timed_decision(service, cue, body))
+        else:
+            dirty = observe_vacant(8, "needs_clearing", "dishes_detected")
+            candidate = service.propose(REPLAY_TABLE, dirty, 1)["candidate_id"]
+            service.verify(candidate, REPLAY_TABLE, dirty, 1, origin="independent_runtime")
+            service.rank([(candidate, "Clear the table", dirty)], "dec_assign", (REPLAY_TABLE,))
+            assigned = service.assign(candidate, "dec_assign", service.deps(REPLAY_TABLE))
+        task_path = f"/tasks/{assigned['task_id']}"
+        report = service.write(f"{task_path}/report-done", staff_id=STAFF, outcome="done")
+        ready = observe_vacant(9, "ready", "tabletop_clear")
+        service.write("/observations", actor="perception", provenance="observed", kind="heartbeat",
+                      segment_id="seg_1", frame_index=270, video_time_s=9, playback="playing", playback_speed=1)
+        wall_clock.advance(4)
+        assert service.state()["feed"]["status"] == "playing"
+
+        request = {"command_id": "cmd_resolution", "evidence_id": ready}
+        rejection = service.write(f"{task_path}/resolve", expected=422, **request)
+        assert rejection["reasons"] == ["evidence_not_current"]
+        assert service.write(f"{task_path}/resolve", expected=422, **request) == rejection
+        snapshot = service.state()
+        assert snapshot["revision"] == rejection["revision"]
+        assert snapshot["feed"]["status"] == "frozen"
+        task, = snapshot["tasks"]
+        assert task["status"] == report["status"]
+        assert task["physical_outcome"]["status"] == "pending"
+        assert [event["type"] for event in events(service)][-3:] == [
+            "feed_status_changed", "table_state_changed", "command_rejected",
+        ]
+
+        unresolved = service.write(f"{task_path}/unresolve", reason="Feed froze")
+        assert unresolved["physical_outcome"]["status"] == "unresolved"
 
 
 def test_readiness_off_preserves_known_tabletop_obstruction(tmp_path, wall_clock):

@@ -14,7 +14,7 @@ from .operations import register_operations
 from .owner_summary import record_owner_summary
 from .perception import check_feed_wall_time, feed_wall_status, observe, projected_state
 
-from .state import AssignmentRejected, Rejected, Store, new_session, utc_now
+from .state import CommitRejected, Rejected, Store, new_session, utc_now
 from .timed_readiness import register_timed_readiness
 from .world import dispatch_hold, party_input, staff_available, staff_checkin
 
@@ -220,10 +220,10 @@ def maintain_world(app, tx):
         hook(tx)
 
 
-def validate_assignment_feed(tx, now):
+def validate_playing_feed(tx, now):
     if feed_wall_status(tx, now) != "playing":
         reason = "invalidated" if tx.assignment_deadline is not None else "evidence_not_current"
-        raise AssignmentRejected(reason)
+        raise CommitRejected(reason)
 
 
 def valid_command_id(command_id):
@@ -258,14 +258,14 @@ def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=N
             if maintain:
                 maintain_world(app, tx)
             try:
-                with tx.command(validate_assignment=validate_assignment_feed):
+                with tx.command(validate_playing_feed=validate_playing_feed):
                     result = handler(tx, body, **request.path_params)
                     if maintain:
                         for hook in app.state.world_hooks:
                             hook(tx)
                     return record_result(tx, command_id, alias_id, 200, result)
             except Rejected as error:
-                if isinstance(error, AssignmentRejected):
+                if isinstance(error, CommitRejected):
                     tx.now = tx.clock()
                     maintain_world(app, tx)
                 event_actor, event_provenance = actor, provenance
