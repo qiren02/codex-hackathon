@@ -156,6 +156,7 @@ export class OperationsWorker {
         evidence_id,
         event_id: event.event_id,
         source_time_s: event.video_time_s,
+        cue_started_at: event.payload.cue_started_at,
         received_at: event.received_at,
         committed_at: event.committed_at,
         expires_at,
@@ -191,6 +192,9 @@ export class OperationsWorker {
       verdict = modelVerdict(null, null, true);
     } else if (incident.status !== 'open') {
       verdict = { status: 'failed', reason: `Departure cue is ${incident.status}.` };
+    } else if (table.stale || (state.feed?.status && state.feed.status !== 'playing') ||
+        (event.payload.visibility && event.payload.visibility !== 'usable')) {
+      verdict = { status: 'failed', reason: 'Departure cue is blocked by stale or unusable evidence.' };
     } else {
       const timer = setTimeout(() => {
         controller.abort(new DOMException('The cue deadline elapsed.', 'TimeoutError'));

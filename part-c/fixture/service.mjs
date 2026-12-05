@@ -153,7 +153,7 @@ export function createFixture({clock = Date.now} = {}) {
       }
       const incident = {incident_id: `inc_${state.incidents.length + 1}`, observation_id, table_id,
         kind, status: 'open', opened_video_s: nextTime, video_time_s: nextTime,
-        evidence_id, expires_at: new Date(clock() + 20_000).toISOString(),
+        evidence_id, cue_started_at: body.cue_started_at, expires_at: new Date(clock() + 20_000).toISOString(),
         table_rev: table.table_rev, visibility: body.visibility, confidence: body.confidence, provenance: 'simulation'};
       state.incidents.push(incident);
       emit(kind, incident);
