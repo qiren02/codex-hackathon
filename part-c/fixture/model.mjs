@@ -1,8 +1,9 @@
 import { scriptedModel } from '../runtime.mjs';
 
-export function rehearsalModel(timedChoice = 'check_readiness') {
+export function rehearsalModel() {
   return scriptedModel(input => {
     if (input.kind === 'timed_check') {
+      const timedChoice = input.facts.cue.confidence >= 0.8 ? 'check_readiness' : 'wait';
       return {choice: timedChoice, reason: timedChoice === 'wait'
         ? 'Allow time for guests to return after a brief absence.'
         : 'Check the table after a supported likely-departure cue.'};
