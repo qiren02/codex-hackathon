@@ -226,13 +226,15 @@ export type CommandResult =
   | { status: 'rejected'; reason: string }
   | { status: 'unconfirmed'; reason: string }
 
-// Keep the same key when a timeout leaves a command's outcome unknown.
-const unconfirmedIds = new Map<string, string>()
+export const newCommandId = () => `cmd_${crypto.randomUUID()}`
 
-export async function sendSharedCommand(path: string, sessionId: string, body: Record<string, unknown>): Promise<CommandResult> {
-  const key = JSON.stringify([sessionId, path, body])
-  const commandId = unconfirmedIds.get(key) ?? `cmd_${crypto.randomUUID()}`
-  unconfirmedIds.set(key, commandId)
+// Staff action retries are scoped to one task and lifecycle action.
+const unconfirmedStaffIds = new Map<string, string>()
+
+async function sendSharedCommand(path: string, sessionId: string, body: Record<string, unknown>, attemptId?: string): Promise<CommandResult> {
+  const staffKey = attemptId ? null : JSON.stringify([sessionId, path, body])
+  const commandId = attemptId ?? (staffKey && unconfirmedStaffIds.get(staffKey)) ?? newCommandId()
+  if (staffKey) unconfirmedStaffIds.set(staffKey, commandId)
   try {
     const response = await fetch(apiBase + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -241,7 +243,7 @@ export async function sendSharedCommand(path: string, sessionId: string, body: R
     })
     const result = await response.json()
     if (response.status >= 500) return { status: 'unconfirmed', reason: 'Server response failed. Refresh state before retrying.' }
-    unconfirmedIds.delete(key)
+    if (staffKey) unconfirmedStaffIds.delete(staffKey)
     if (response.ok) return { status: 'accepted', revision: result.revision }
     return { status: 'rejected', reason: result.reasons?.join(', ') || result.error || `HTTP ${response.status}` }
   } catch {
@@ -271,11 +273,11 @@ export function sendStaffAction(action: StaffCommand, sessionId: string): Promis
     action.type === 'ack' ? { staff_id: action.staffId } : { staff_id: action.staffId, outcome: action.outcome, note: action.note })
 }
 
-export const checkInParty = (sessionId: string, size: number) =>
-  sendSharedCommand('/host/parties', sessionId, { size, status: 'waiting', source: 'host' })
+export const checkInParty = (sessionId: string, commandId: string, size: number) =>
+  sendSharedCommand('/host/parties', sessionId, { size, status: 'waiting', source: 'host' }, commandId)
 
-export const releaseDispatch = (sessionId: string) =>
-  sendSharedCommand('/dispatch/hold', sessionId, { hold: false, reason: 'Operator released dispatch' })
+export const releaseDispatch = (sessionId: string, commandId: string) =>
+  sendSharedCommand('/dispatch/hold', sessionId, { hold: false, reason: 'Operator released dispatch' }, commandId)
 
-export const setStaffAvailability = (sessionId: string, staffId: string, available: boolean) =>
-  sendSharedCommand(`/staff/${encodeURIComponent(staffId)}/availability`, sessionId, { available })
+export const setStaffAvailability = (sessionId: string, commandId: string, staffId: string, available: boolean) =>
+  sendSharedCommand(`/staff/${encodeURIComponent(staffId)}/availability`, sessionId, { available }, commandId)

@@ -24,7 +24,7 @@ test('connected UI waits for ranked and committed snapshots and drops a retired 
     const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
     if (route.request().method() === 'POST') {
       posts.push({ path, body: route.request().postDataJSON() })
-      await route.fulfill({ json: { revision: state.revision } })
+      await route.fulfill({ json: { revision: state.revision + 1 } })
     } else if (path === '/state') {
       stateReads++
       await route.fulfill({ json: state })
@@ -75,4 +75,43 @@ test('connected UI waits for ranked and committed snapshots and drops a retired 
   state = raw
   await expect.poll(() => stateReads).toBeGreaterThan(beforeLatePoll)
   await expect(queue.getByText('Queue unavailable')).toBeVisible()
+})
+
+test('a lost check-in response retries its ID and the next party gets a new command', async ({ page }) => {
+  const venue = contractExample('## 4. Venue layout files') as VenueLayout
+  const raw = contractExample('**F1 — fixture contextual operations:**') as Snapshot
+  let state: Snapshot = { ...raw, revision: 1, waiting_parties: [], ranking: null }
+  const ids: string[] = []
+  await page.route('**/contract-api/**', async route => {
+    const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
+    if (path === '/venue') return route.fulfill({ json: venue })
+    if (path === '/state') return route.fulfill({ json: state })
+    if (path !== '/host/parties') return route.fulfill({ status: 404, json: { error: 'Unavailable' } })
+    ids.push(route.request().postDataJSON().command_id)
+    if (ids.length === 1) return route.fulfill({ status: 503, json: { error: 'Response lost' } })
+    return route.fulfill({ json: { revision: ids.length === 2 ? 2 : 4 } })
+  })
+  await page.goto('/')
+  const checkIn = page.getByRole('button', { name: 'Check in party of four' })
+  await expect(checkIn).toBeEnabled()
+  await checkIn.click()
+
+  const retry = page.getByRole('button', { name: 'Retry last command' })
+  await expect(retry).toBeEnabled()
+  state = { ...state, revision: 2, waiting_parties: [{ size: 4, status: 'waiting' }] }
+  await expect(page.getByText(/Party of 4 waiting/)).toBeVisible()
+  state = { ...state, revision: 3, waiting_parties: [{ size: 4, status: 'seated' }] }
+  await expect(page.getByText('Dispatch enabled · No waiting party')).toBeVisible()
+  await expect(checkIn).toBeDisabled()
+
+  await retry.click()
+  await expect(checkIn).toBeEnabled()
+  expect(ids).toHaveLength(2)
+  expect(ids[1]).toBe(ids[0])
+  await checkIn.click()
+  await expect.poll(() => ids.length).toBe(3)
+  expect(ids[2]).not.toBe(ids[0])
+  await expect(checkIn).toBeDisabled()
+  state = { ...state, revision: 4, waiting_parties: [{ size: 4, status: 'waiting' }] }
+  await expect(page.getByText(/Party of 4 waiting/)).toBeVisible()
 })

@@ -289,6 +289,13 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
   state = { ...state, owner_summary: { status: 'available', next_action: 'Review confirmed coverage.' } }
   await expect(owner.getByText('Review confirmed coverage.')).toBeVisible()
   await expect(page.getByText('Shared state refresh failed.', { exact: false })).toHaveCount(0)
+  state = { ...state, revision: 24, owner_summary: {
+    ...state.owner_summary!, evidence_ids: 'not an array' as unknown as string[],
+  } }
+  await expect(page.getByText('Shared state refresh failed.', { exact: false })).toBeVisible()
+  await expect(owner.getByText('Review confirmed coverage.')).toBeVisible()
+  state = { ...state, owner_summary: { status: 'available', next_action: 'Coverage recovered.', evidence_ids: [] } }
+  await expect(owner.getByText('Coverage recovered.')).toBeVisible()
   expect(posts).toEqual([])
 })
 
@@ -388,6 +395,11 @@ test('table selection lists ranked, held, and committed work without choosing a 
   })) }
   await expect(details.getByText('clear table · resolved', { exact: true })).toBeVisible()
   await expect(details.getByText('Physical outcome: resolved · simulated')).toBeVisible()
+
+  state = r1
+  const floor = page.getByRole('region', { name: 'Restaurant floor' })
+  await expect(floor.getByRole('button', { name: /T2, 4 seats · Occupied/ })).toBeVisible()
+  await expect(floor.getByRole('button', { name: /Unmonitored/ })).toHaveCount(3)
 })
 
 test('an incomplete newer snapshot preserves the accepted view until a full refresh', async ({ page }) => {
