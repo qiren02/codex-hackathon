@@ -199,6 +199,58 @@ def test_feed_uses_wall_time_for_pause_freeze_worker_timeout_and_end(client, wal
     ]
 
 
+@pytest.mark.parametrize("include_index", [True, False])
+@pytest.mark.parametrize("table_reading_first", [False, True])
+def test_repeated_heartbeat_frame_cannot_restore_a_table_without_evidence(client, include_index, table_reading_first):
+    session = start(client)
+    if table_reading_first:
+        fixture_table(client, session, "cmd_initial_reading", "tbl_01", 0)
+    fixture_heartbeat(client, session, "cmd_first_frame", 1, 0, frame_hash="first")
+    fixture_heartbeat(client, session, "cmd_second_frame", 2, 1, frame_hash="second")
+    fixture_table(client, session, "cmd_blocked", "tbl_02", 1, frame_index=2, reason="view_blocked")
+    fixture_heartbeat(client, session, "cmd_repeat", 3, 2, frame_hash="first")
+
+    frame = {"frame_index": 3} if include_index else {}
+    ignored = fixture_table(client, session, "cmd_repeat_table", "tbl_02", 2, **frame)
+    state = client.get("/state").json()
+    assert ignored["result"] == "ignored"
+    assert state["tables"][1]["reason"] == "view_blocked"
+    assert state["feed"]["last_new_frame_video_s"] == 1
+
+    fixture_heartbeat(client, session, "cmd_new_frame", 4, 3, frame_hash="third")
+    ignored = fixture_table(client, session, "cmd_late_repeat", "tbl_03", 2, **frame)
+    assert ignored["result"] == "ignored"
+
+    # A delayed crop-free observation of a distinct frame is still valid for another table.
+    distinct = fixture_table(client, session, "cmd_other_table", "tbl_03", 1, frame_index=2)
+    assert distinct["result"] == "changed"
+    recovered = fixture_table(client, session, "cmd_clear_view", "tbl_02", 3)
+    assert recovered["result"] == "changed"
+
+
+def test_delayed_readings_cannot_restore_a_table_invalidated_when_worker_went_down(client, wall_clock):
+    session = start(client)
+    fixture_table(client, session, "cmd_initial", "tbl_02", 0, frame_index=100)
+    fixture_heartbeat(client, session, "cmd_before_outage", 200, 9)
+    wall_clock.advance(11)
+    before = client.get("/state").json()
+    assert before["feed"]["status"] == "worker_down"
+    assert before["tables"][1]["state_since_video_s"] == 9
+
+    fixture_heartbeat(client, session, "cmd_resume", 300, 10)
+    for index, video_time in ((120, 2), (200, 9), (199, 9.25)):
+        ignored = fixture_table(client, session, f"cmd_delayed_{index}", "tbl_02", video_time, frame_index=index)
+        assert ignored["result"] == "ignored"
+    after = client.get("/state").json()
+    assert after["feed"]["status"] == "playing"
+    assert after["tables"][1] == before["tables"][1]
+
+    recovered = fixture_table(client, session, "cmd_recovered", "tbl_02", 9.5, frame_index=250)
+    assert recovered["result"] == "changed"
+    table = client.get("/state").json()["tables"][1]
+    assert (table["readiness"], table["state_since_video_s"], table["stale"]) == ("ready", 9.5, False)
+
+
 def test_table_becomes_stale_on_its_own_source_time_while_feed_plays(client):
     session = start(client)
     fixture_heartbeat(client, session, "cmd_initial_frame", 0, 0)
@@ -211,6 +263,13 @@ def test_table_becomes_stale_on_its_own_source_time_while_feed_plays(client):
     assert stale["tables"][1]["occupancy"] == "unknown"
     assert stale["tables"][1]["reason"] == "stale"
     assert stale["tables"][1]["stale"] is True
+
+    fixture_heartbeat(client, session, "cmd_newer_frame", 430, 16)
+    delayed = fixture_table(client, session, "cmd_late_table", "tbl_02", 15, frame_index=400)
+    assert delayed["result"] == "ignored"
+    recovered = fixture_table(client, session, "cmd_current_table", "tbl_02", 15.05, frame_index=402)
+    assert recovered["result"] == "changed"
+    assert client.get("/state").json()["tables"][1]["stale"] is False
 
 
 def test_shared_frame_crops_are_distinct_and_late_or_held_frames_cannot_refresh(client, tmp_path):
@@ -242,6 +301,8 @@ def test_shared_frame_crops_are_distinct_and_late_or_held_frames_cannot_refresh(
     fixture_table(client, session, "cmd_table_01", "tbl_01", 4, evidence_id=first_crop)
     first_rev = client.get("/state").json()["tables"][0]["table_rev"]
     held, _ = evidence(3, "tbl_01", 110, 5, files)
+    without_crop = fixture_table(client, session, "cmd_held_without_crop", "tbl_03", 5, frame_index=110)
+    assert without_crop["result"] == "ignored"
     late, _ = evidence(4, "tbl_01", 90, 3)
     for command, identifier, video_time in (("cmd_held", held, 5), ("cmd_late", late, 3)):
         result = fixture_table(client, session, command, "tbl_01", video_time,

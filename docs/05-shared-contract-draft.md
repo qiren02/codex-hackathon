@@ -224,7 +224,7 @@ Per session: `feed.status`, `feed.last_new_frame_video_s`, `feed.last_new_frame_
 **Same-state refresh:** the worker re-sends a confident reading about every 5 s of video time.
 - If the facts are unchanged, the server updates `last_reliable_video_s` and `evidence_id`; there's no `table_rev` bump.
 - It emits **`table_evidence_refreshed` only when that table has an open incident, candidate or task awaiting an outcome**, so C can use the new evidence (e.g. to resolve). Otherwise it emits nothing, so the agent isn't re-triggered.
-- Late observations never overwrite newer facts.
+- Late observations never overwrite newer facts. After a feed failure, a recovering table reading must come from a frame later than the last frame at invalidation. For a table that ages out while the feed is playing, the frame that triggered staleness can itself carry a new reliable reading.
 
 | Situation | Detected by | `feed.status` | Effect |
 |---|---|---|---|
@@ -262,8 +262,8 @@ Per session: `feed.status`, `feed.last_new_frame_video_s`, `feed.last_new_frame_
 | `POST /evidence` | `{ evidence_id, table_id, camera_id, segment_id, video_time_s, frame_index, source_kind, files: { frame, crop } }` | Checks local files, frame identity and table binding (§7). Multiple table crops may share one frame; registration alone never refreshes a fact. |
 | `POST /observations` `kind: likely_departure` | see §6 | opens an incident with a deadline |
 | `POST /observations` `kind: likely_departure_invalidated` | see §6 | invalidates the referenced cue even without a fact change |
-| `POST /observations` `kind: table_observation` | `{ table_id, occupancy, occupant_count, readiness, reason, confidence, video_time_s, evidence_id?, detections, timings }` | A change → `table_state_changed` (content-based event ID). The same facts → refresh (§7). |
-| `POST /observations` `kind: heartbeat` | `{ video_time_s, segment_id, frame_index, playback, playback_speed }` | Feed health only; no event unless the status changes. |
+| `POST /observations` `kind: table_observation` | `{ table_id, occupancy, occupant_count, readiness, reason, confidence, video_time_s, frame_index?, evidence_id?, detections, timings }` | A change → `table_state_changed` (content-based event ID). The same facts → refresh (§7). The server ignores known repeated frames even when a reading has no evidence attachment. |
+| `POST /observations` `kind: heartbeat` | `{ video_time_s, segment_id, frame_index, playback, playback_speed, frame_hash?, frame_sha256? }` | Feed health only; no event unless the status changes. Optional hashes let the server identify repeated imagery. |
 
 ### 8.2 Host, staff, operator (B's screens or the fixture)
 
@@ -286,9 +286,47 @@ Per session: `feed.status`, `feed.last_new_frame_video_s`, `feed.last_new_frame_
 | `POST /candidates/{id}/verification` [P0] | `{ verification_id, verdict: supported\|contradicted\|insufficient\|unavailable, origin: independent_runtime\|test_harness, verifier_id, checked_evidence_ids, checked_table_rev, checked_at, notes }` | Stores a candidate-bound verdict before assignment, emitting `candidate_verification_recorded`. Validates evidence/table/session binding (§9). Runtime verdicts require an independent verifier; harness verdicts are accepted only in fixture sessions and labeled simulation. A task inherits the record on assignment. |
 | `POST /tasks/{id}/resolve` [P0] | `{ evidence_id }` | `clear_table`: runs `can_resolve`, updates physical outcome and task → `resolved`. A completed `readiness_check` updates only `physical_outcome` (§9), keeping task `completed` |
 | `POST /tasks/{id}/unresolve` [P0] | `{ reason }` | `clear_table` → `unresolved`; completed `readiness_check` updates only `physical_outcome.status: unresolved` |
-| `POST /owner/summary` [P0] | `{ summary_id, window: {from_video_s, to_video_s}, coverage, constraints: [{ kind: reset_delay\|ready_not_seated\|table_mix_mismatch\|capacity_occupied\|insufficient_evidence, evidence_ids, observed_delay_s? }], next_action, value_scenario?: { inputs, assumptions, estimate } }` | Stores the latest summary (`owner_summary_recorded`); shown in the snapshot. The table history comes from `GET /events`. |
+| `POST /owner/summary` [P0] | O1 test envelope below | Stores the latest summary and emits `owner_summary_recorded`. Returns `{ summary_id, revision }`. |
 
 `depends_on` = `{ "table_rev": {"tbl_01": 3, "tbl_02": 4, "tbl_03": 1, "tbl_04": 1}, "demand_rev": 2, "staff_rev": 7, "candidate_rev": 3 }` (§10).
+
+### Owner summary test envelope (O1)
+
+This is the implemented O1 envelope under the [shared build contract](build-contract.md). Final team sign-off remains open.
+
+The request includes `session_id`, `command_id`, a nonempty `summary_id`, and `status` (`available`, `insufficient_evidence`, or `unavailable`). For `available` and `insufficient_evidence`, it also includes:
+
+- `window` with finite, nonnegative `from_video_s` and `to_video_s` in source seconds, ordered from start to end.
+- A nonempty `source` identifying the publisher or input history, a nonnegative integer `sample_size`, and a `coverage` object. The test publisher supplies `observed_s`, `unknown_s`, `overlap_s`, and any `limits` in coverage. Keep unknown and overlapping intervals visible in the supplied coverage and interpretation.
+- A summary-level `evidence_ids` array and a `constraints` array. Each constraint contains `kind` and its own `evidence_ids`; it may include a nonnegative `observed_delay_s`. The four constraint kinds are `reset_delay`, `ready_not_seated`, `table_mix_mismatch`, and `capacity_occupied`. A constraint with `kind: insufficient_evidence` can describe a coverage gap. Evidence arrays can be empty and every supplied ID must refer to this session.
+- `next_action`, which the test publisher sets to a recommendation or `null`, and an optional `value_scenario` with `inputs`, `assumptions`, and `estimate`.
+
+An `unavailable` write can omit the remaining summary fields. Any supplied window, source, sample size, coverage, constraints, and evidence are validated as above. Report a window that was evaluated but had inadequate coverage as `insufficient_evidence`, with the measured sample size and coverage limits.
+
+Example `POST /owner/summary` body after the F0 run. The session ID stands for the current F0 session.
+
+```json
+{
+  "session_id": "ses_20261205T040000_abcd",
+  "command_id": "cmd_o1_insufficient",
+  "summary_id": "sum_f0_blocked",
+  "status": "insufficient_evidence",
+  "window": {"from_video_s": 8, "to_video_s": 16},
+  "source": "fixture_agent_stub",
+  "sample_size": 0,
+  "coverage": {
+    "observed_s": 0,
+    "unknown_s": 8,
+    "overlap_s": 0,
+    "limits": ["The camera view was blocked throughout this interval."]
+  },
+  "evidence_ids": ["evd_0000000000000002"],
+  "constraints": [
+    {"kind": "insufficient_evidence", "evidence_ids": ["evd_0000000000000002"]}
+  ],
+  "next_action": "Collect a usable tabletop view."
+}
+```
 
 ### Concrete command/response examples
 
@@ -795,7 +833,7 @@ Evidence resources for F1 (same session/venue as the snapshot):
 ```
 
 - `ranking` is `null` when unavailable; `ranking.candidate_ids: []` means "current and empty".
-- `owner_summary.status` is `available` | `insufficient_evidence` | `unavailable`.
+- A fresh session starts with `owner_summary: {"status": "unavailable"}`. After a successful write, `GET /state` returns the latest summary exactly as supplied, excluding `session_id` and `command_id`. The `owner_summary_recorded` event has the same payload with actor `agent` and provenance `inferred`. B renders the supplied window, sample size, source, coverage, evidence, constraints, and next action when present. The table history comes from `GET /events`.
 - `eligible_for_new_task` = checked in, available and not busy. B displays these values and never computes them.
 
 ### Events

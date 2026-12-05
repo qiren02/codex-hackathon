@@ -9,6 +9,7 @@ from .state import Rejected, timestamp
 
 
 FEED_LOSS = {"frozen": "feed_frozen", "worker_down": "worker_down", "ended": "feed_ended"}
+FRAME_HASH_FIELDS = ("frame_hash", "frame_sha256", "pixel_hash")
 
 
 def seconds_since(now, at):
@@ -55,6 +56,12 @@ def unknown_table(tx, table, reason, *, video_time=None):
     if tx.state["mode"] == "replay" and not table["monitored"]:
         return
     video_time = tx.state["video_time_s"] if video_time is None else video_time
+    feed_frame = tx.runtime["feed_frame"]
+    index = feed_frame["frame_index"] if feed_frame and feed_frame["video_time_s"] == video_time else None
+    invalidations = tx.runtime.setdefault("table_invalidation_frames", {})
+    previous = invalidations.get(table["table_id"])
+    if reason != "stale" or previous is None or video_time > previous["video_time_s"]:
+        invalidations[table["table_id"]] = {"video_time_s": video_time, "frame_index": index, "reason": reason}
     # The last image remains inspectable as historical evidence, but is never fresh.
     publish_table(tx, table, {
         "occupancy": "unknown", "occupant_count": None, "readiness": "unknown",
@@ -67,6 +74,8 @@ def check_table_freshness(tx):
     if tx.state["feed"]["status"] != "playing":
         return
     for table in tx.state["tables"]:
+        if table["stale"] and table["reason"] == "stale":
+            continue
         last_reliable = table["last_reliable_video_s"]
         if last_reliable is not None and tx.state["video_time_s"] - last_reliable > 15:
             unknown_table(tx, table, "stale")
@@ -109,27 +118,48 @@ def newer_frame(candidate, previous):
     index, previous_index = candidate["frame_index"], previous["frame_index"]
     if index is not None and previous_index is not None and index <= previous_index:
         return False
-    for field in ("frame_hash", "frame_sha256", "pixel_hash"):
+    for field in FRAME_HASH_FIELDS:
         if candidate.get(field) and candidate[field] == previous.get(field):
             return False
     return True
 
 
+def after_invalidation(frame, invalidation):
+    if newer_frame(frame, invalidation):
+        return True
+    # The advancing frame that ages a table out can itself carry a reliable reading.
+    index = invalidation["frame_index"]
+    return (
+        invalidation["reason"] == "stale"
+        and frame["video_time_s"] == invalidation["video_time_s"]
+        and (index is None or frame["frame_index"] in (None, index))
+    )
+
+
 def register_feed_frame(tx, frame):
     previous = tx.runtime["feed_frame"]
-    identity = [frame["frame_index"], frame["video_time_s"]]
-    hashes = {f"{key}:{frame[key]}" for key in ("frame_hash", "frame_sha256", "pixel_hash") if frame.get(key)}
+    index, video_time = frame["frame_index"], frame["video_time_s"]
+    identity = [index, video_time]
+    hashes = {f"{key}:{frame[key]}" for key in FRAME_HASH_FIELDS if frame.get(key)}
     seen = tx.runtime.setdefault("seen_feed_hashes", {})
+    repeated = tx.runtime.get("repeated_feed_frames", {})
+    known_repeat = str(index) in repeated if index is not None else video_time in repeated.values()
+    if known_repeat:
+        return "repeated"
+    if frame.get("repeated_frame") or any(key in seen and seen[key] != identity for key in hashes):
+        # Keep rejected identities available for subsequent observations without crops.
+        if index is not None:
+            tx.runtime.setdefault("repeated_feed_frames", {})[str(index)] = video_time
+        return "repeated"
     if not newer_frame(frame, previous):
-        if identity == [previous["frame_index"], previous["video_time_s"]]:
-            for field in ("frame_hash", "frame_sha256", "pixel_hash"):
+        if previous["video_time_s"] == video_time and previous["frame_index"] in (None, index):
+            previous["frame_index"] = index
+            for field in FRAME_HASH_FIELDS:
                 if field in frame:
                     previous.setdefault(field, frame[field])
             for key in hashes:
                 seen.setdefault(key, identity)
-        return False
-    if frame.get("repeated_frame") or any(key in seen and seen[key] != identity for key in hashes):
-        return False
+        return "unchanged"
     for key in hashes:
         seen[key] = identity
     tx.runtime["feed_frame"] = frame
@@ -137,7 +167,24 @@ def register_feed_frame(tx, frame):
     tx.state["video_time_s"] = max(tx.state["video_time_s"], frame["video_time_s"])
     tx.state["feed"].update(last_new_frame_video_s=frame["video_time_s"], last_new_frame_at=at)
     tx.runtime["last_frame_change_at"] = at
-    return True
+    return "advanced"
+
+
+def add_registered_frame_metadata(tx, frame):
+    index = frame["frame_index"]
+    if index is None:
+        return
+    segment_id = tx.state["segment_id"]
+    stored_frame = tx.frame(segment_id, index)
+    if stored_frame is None:
+        return
+    metadata = json.loads(stored_frame["metadata"])
+    if metadata["video_time_s"] != frame["video_time_s"]:
+        raise Rejected("frame_identity_conflict")
+    if "frame_sha256" in frame and frame["frame_sha256"] != metadata["frame_sha256"]:
+        raise Rejected("frame_identity_conflict")
+    frame.update(metadata)
+    frame["repeated_frame"] = tx.repeated_frame(segment_id, index, metadata["pixel_hash"])
 
 
 def heartbeat(tx, body):
@@ -162,15 +209,7 @@ def heartbeat(tx, body):
             if not isinstance(value, str) or not value or len(value) > 128:
                 raise Rejected("invalid_frame_hash")
             frame[field] = value
-    stored_frame = tx.frame(tx.state["segment_id"], index)
-    if stored_frame:
-        meta = json.loads(stored_frame["metadata"])
-        if meta["video_time_s"] != video_time:
-            raise Rejected("frame_identity_conflict")
-        if "frame_sha256" in frame and frame["frame_sha256"] != meta["frame_sha256"]:
-            raise Rejected("frame_identity_conflict")
-        frame.update(meta)
-        frame["repeated_frame"] = tx.repeated_frame(tx.state["segment_id"], index, meta["pixel_hash"])
+    add_registered_frame_metadata(tx, frame)
 
     at = timestamp(tx.now)
     was_paused = tx.runtime.get("playback") == "paused"
@@ -182,8 +221,8 @@ def heartbeat(tx, body):
     else:
         if was_paused or speed_changed:
             tx.runtime["playing_since"] = at
-        advanced = register_feed_frame(tx, frame)
-        if advanced or was_paused or feed["status"] == "worker_down":
+        frame_result = register_feed_frame(tx, frame)
+        if frame_result == "advanced" or was_paused or feed["status"] == "worker_down":
             set_feed_status(tx, "playing")
         check_feed_wall_time(tx)
         check_table_freshness(tx)
@@ -212,8 +251,11 @@ def observation_frame(tx, table, body, video_time):
         raise Rejected("invalid_frame")
     feed_frame = tx.runtime["feed_frame"]
     if feed_frame and feed_frame["video_time_s"] == video_time and index in (None, feed_frame["frame_index"]):
-        return feed_frame.copy()
-    return {"video_time_s": video_time, "frame_index": index}
+        frame = feed_frame.copy()
+    else:
+        frame = {"video_time_s": video_time, "frame_index": index}
+    add_registered_frame_metadata(tx, frame)
+    return frame
 
 
 def table_observation(tx, body):
@@ -261,14 +303,23 @@ def table_observation(tx, body):
     record = tx.runtime["table_frames"]
     table_id = table["table_id"]
     previous = record.get(table_id)
+    invalidated_at = tx.runtime.get("table_invalidation_frames", {}).get(table_id)
+    if invalidated_at is None and table["stale"] and table["reason"] in (*FEED_LOSS.values(), "stale"):
+        invalidated_at = {
+            "video_time_s": table["state_since_video_s"], "frame_index": None, "reason": table["reason"],
+        }
     evidence_id = body.get("evidence_id")
-    if (frame.get("repeated_frame") or not newer_frame(frame, previous)
+    ignored = {"table_id": table_id, "result": "ignored", "table_rev": table["table_rev"]}
+    if (not newer_frame(frame, previous)
+            or not after_invalidation(frame, invalidated_at)
             or tx.state["video_time_s"] - video_time > 15
             or (feed["status"] == "frozen" and not newer_frame(frame, tx.runtime["feed_frame"]))):
-        return {"table_id": table_id, "result": "ignored", "table_rev": table["table_rev"]}
+        return ignored
 
-    advanced = register_feed_frame(tx, frame)
-    if advanced and feed["status"] == "frozen":
+    frame_result = register_feed_frame(tx, frame)
+    if frame_result == "repeated":
+        return ignored
+    if frame_result == "advanced" and feed["status"] == "frozen":
         set_feed_status(tx, "playing")
     record[table_id] = frame
     fields = {
