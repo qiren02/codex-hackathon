@@ -75,7 +75,9 @@ export function createFixture({clock = Date.now} = {}) {
       || !dependenciesMatch(decision.depends_on)) reason = 'stale_decision';
     else if (candidate.task_type === 'readiness_check') {
       if (decision.choice !== 'check_readiness' || decision.incident_id !== incident?.incident_id) reason = 'invalidated';
-      else if (incident?.status !== 'open') reason = incident?.status === 'expired' ? 'expired' : 'invalidated';
+      else if (incident?.status === 'expired') reason = 'expired';
+      else if (incident?.invalidation_reason === 'view_blocked') reason = 'evidence_not_current';
+      else if (incident?.status !== 'open') reason = 'invalidated';
       else if (clock() >= Date.parse(incident.expires_at)) reason = 'expired';
       else if (table.readiness === 'ready' || table.table_rev !== incident.table_rev) reason = 'invalidated';
       else if (!tableCurrent(table) || !evidenceCurrent(incident.evidence_id, table)
@@ -160,6 +162,7 @@ export function createFixture({clock = Date.now} = {}) {
       const incident = state.incidents.find(record => record.observation_id === body.invalidates_observation_id && record.table_id === table_id);
       if (!incident) return rejected('invalid_incident');
       incident.status = 'invalidated';
+      incident.invalidation_reason = body.reason;
       emit(kind, {...incident, reason: body.reason});
       response = ok({incident_id: incident.incident_id});
     } else if (kind === 'table_observation') {
@@ -175,6 +178,7 @@ export function createFixture({clock = Date.now} = {}) {
       if (table.stale || table.readiness === 'ready' || (changed && table.occupancy === 'occupied')) {
         for (const incident of state.incidents.filter(item => item.table_id === table_id && item.status === 'open')) {
           incident.status = 'invalidated';
+          incident.invalidation_reason = table.stale ? 'view_blocked' : 'table_facts_changed';
           emit('likely_departure_invalidated', incident, 'system');
         }
       }
@@ -307,6 +311,7 @@ export function createFixture({clock = Date.now} = {}) {
         if (table.occupancy !== 'vacant' || table.readiness !== 'needs_clearing') reason = 'obsolete';
       } else if (body.task_type === 'readiness_check') {
         if (incident?.status === 'expired' || (incident && clock() >= Date.parse(incident.expires_at))) reason = 'expired';
+        else if (incident?.invalidation_reason === 'view_blocked') reason = 'evidence_not_current';
         else if (!incident || incident.status !== 'open' || incident.table_id !== body.table_id
           || decision.choice !== 'check_readiness' || decision.incident_id !== incident.incident_id
           || table.table_rev !== incident.table_rev || table.readiness === 'ready') reason = 'invalidated';
