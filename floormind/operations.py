@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 from .decisions import (
-    contextual_tables, dependencies_match, description, evidence_ids_valid, identifier, record_decision,
+    RANKING_CHOICES, contextual_tables, dependencies_match, description, evidence_ids_valid, identifier, record_decision,
     timezone_timestamp,
 )
 from .state import Rejected, timestamp
@@ -181,7 +181,8 @@ def assign_clearing(tx, body, candidate_id, policy):
     ranking = tx.state["ranking"]
     depends_on = body.get("depends_on")
     if (ranking is None or ranking["status"] != "current" or decision["status"] != "ok"
-            or decision.get("choice") == "wait" or ranking["decision_id"] != decision["decision_id"]
+            or decision["kind"] != "ranking" or decision.get("choice") not in RANKING_CHOICES
+            or ranking["decision_id"] != decision["decision_id"]
             or candidate_id not in ranking["candidate_ids"] or depends_on != decision.get("depends_on")
             or not dependencies_match(tx, depends_on, contextual_tables(tx, [table_id]))):
         raise Rejected("stale_decision")

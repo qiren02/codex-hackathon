@@ -85,12 +85,12 @@ class Service:
                           table_id=table_id, reason="Vacant table needs clearing",
                           evidence_ids=[evidence_id], expected_outcome={"readiness": "ready"}, depends_on=deps)
 
-    def rank(self, candidates, decision_id, tables, **fields):
+    def rank(self, candidates, decision_id, tables, *, choice="rank_pending", **fields):
         items = [
             {"candidate_id": candidate_id, "rank": idx, "reason": reason, "evidence_ids": [evidence_id]}
             for idx, (candidate_id, reason, evidence_id) in enumerate(candidates, 1)
         ]
-        return self.decision(decision_id, self.deps(*tables), kind="ranking", choice="rank_pending",
+        return self.decision(decision_id, self.deps(*tables), kind="ranking", choice=choice,
                              reason=items[0]["reason"] if items else "No pending work",
                              evidence_ids=[evidence_id for _, _, evidence_id in candidates],
                              **{"candidate_ids": [candidate_id for candidate_id, _, _ in candidates],
@@ -219,6 +219,30 @@ def test_invalid_and_late_rankings_leave_the_last_valid_order_inspectable(servic
     ]
     assert state["ranking"] == {**ranking, "status": "stale"}
     assert not state["tasks"]
+
+
+@pytest.mark.parametrize("choice", ["check_readiness", "wait"])
+def test_unrelated_ranking_choices_cannot_replace_order_or_assign_work(service, choice):
+    service.start(initial_dispatch_hold=False)
+    service.write("/staff/checkins", staff_id="stf_aisha", name="Aisha", role="server", status="in")
+    evidence = service.table("tbl_01", 1, "needs_clearing")
+    candidate = service.propose("tbl_01", evidence, 1)["candidate_id"]
+    service.verify(candidate, "tbl_01", evidence, 1)
+    order = [(candidate, "Clear the two-top", evidence)]
+    assert service.rank(order, "dec_valid", ("tbl_01",), choice="assign_top")["ranking_published"]
+    ranking = service.state()["ranking"]
+
+    result = service.rank(order, "dec_wrong_choice", ("tbl_01",), choice=choice)
+    assert (result["decision_id"], result["recorded"], result["ranking_published"]) == (
+        "dec_wrong_choice", True, False,
+    )
+    assert service.assign(candidate, "dec_wrong_choice", ranking["depends_on"],
+                          expected=422)["reasons"] == ["stale_decision"]
+    state = service.state()
+    assert state["ranking"] == ranking
+    assert not state["tasks"]
+    decision = next(item for item in state["decisions"] if item["decision_id"] == "dec_wrong_choice")
+    assert (decision["choice"], decision["status"]) == (choice, "invalid")
 
 
 def test_clearing_outcome_can_use_still_fresh_ready_evidence_after_same_state_refresh(service):

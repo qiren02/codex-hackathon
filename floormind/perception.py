@@ -294,9 +294,13 @@ def table_observation(tx, body):
             raise Rejected("invalid_table_observation")
     elif (count is not None and count != 0) or readiness is None:
         raise Rejected("invalid_table_observation")
+    if occupancy == "vacant" and reason == "tabletop_blocked":
+        readiness = "unknown"
     if tx.state["mode"] == "replay" and tx.runtime["camera"]["readiness_mode"] == "off":
         readiness = None if occupancy == "occupied" and readiness is None else "unknown"
-        if occupancy != "unknown" and reason in ("tabletop_clear", "dishes_detected", "dishes_unsure"):
+        if occupancy == "vacant" or (occupancy == "occupied" and reason in (
+            "tabletop_clear", "dishes_detected", "dishes_unsure",
+        )):
             reason = "readiness_not_assessed"
 
     frame = observation_frame(tx, table, body, video_time)

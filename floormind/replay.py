@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 class WorkerSettings:
     seating_hold_s: float = 5.0
     vacancy_hold_s: float = 10.0
+    readiness_hold_s: float = 5.0
     cue_confirm_s: float = 1.0
     refresh_s: float = 5.0
     sample_hz: float = 2.0
@@ -49,16 +50,25 @@ class TableReading:
     visible: bool = True
     complete_departure: bool = False
     seated_tracks: frozenset[int] | None = None
+    moving_tracks: frozenset[int] = frozenset()
+    tabletop_visible: bool = True
+    dishes_detected: bool = False
+    positive_readiness: bool = False
 
 
 class TableStabilizer:
     """Hold per-table facts and a departure cue independently in source time."""
 
-    def __init__(self, settings):
+    def __init__(self, settings, readiness_mode):
         self.settings = settings
+        self.readiness_mode = readiness_mode
         self.occupancy = "unknown"
+        self.readiness = "unknown"
+        self.reason = None
+        self.readiness_since = None
         self.seated_tracks = {}
         self.empty_since = None
+        self.departure_since = None
         self.last_reading = None
         self.last_published = None
         self.blocked = False
@@ -76,12 +86,18 @@ class TableStabilizer:
             if source_s - self.last_reading > self.settings.max_sample_gap_s:
                 self.seated_tracks.clear()
                 self.empty_since = None
+                self.departure_since = None
                 self.occupancy = "unknown"
+                self.readiness_since = None
         self.last_reading = source_s
+        for track in reading.moving_tracks:
+            self.seated_tracks.pop(track, None)
 
         if not reading.visible:
             self.seated_tracks.clear()
             self.empty_since = None
+            self.departure_since = None
+            self.readiness_since = None
             if self.cue_active:
                 updates.append(self.invalidate("view_blocked"))
             if not self.blocked:
@@ -92,31 +108,65 @@ class TableStabilizer:
 
         if reading.seated is True:
             self.empty_since = None
+            self.departure_since = None
+            self.readiness_since = None
             if self.cue_active:
                 updates.append(self.invalidate("guest_returned"))
             if self.seated_hold_met(source_s, reading):
-                updates.extend(self.confident_fact("occupied", "seated_person_5s", source_s, reading))
+                updates.extend(self.confident_fact("occupied", "seated_person_5s", source_s, reading, readiness=None))
+            else:
+                updates.extend(self.withdraw_unconfirmed_readiness(source_s, reading))
             return updates
 
-        if reading.seated is not False or not reading.complete_departure:
+        if reading.seated is not False:
             self.empty_since = None
+            self.departure_since = None
+            self.readiness_since = None
+            updates.extend(self.withdraw_unconfirmed_readiness(source_s, reading))
             return updates
 
         self.seated_tracks.clear()
-        if self.occupancy == "unknown":
-            return updates
         if self.empty_since is None:
-            self.empty_since = source_s, seen_at
-        empty_for = source_s - self.empty_since[0]
-        if self.occupancy == "occupied" and not self.cue_active and empty_for >= self.settings.cue_confirm_s:
-            started_at = self.empty_since[1].isoformat().replace("+00:00", "Z")
-            updates.append({"kind": "likely_departure", "cue_started_at": started_at,
-                            "visibility": "usable", "confidence": reading.confidence,
-                            "detections": {"complete_departure": True, "seated_remaining": 0}})
-            self.cue_active = True
+            self.empty_since = source_s
+        if self.occupancy == "occupied" and reading.complete_departure and not self.cue_active:
+            if self.departure_since is None:
+                self.departure_since = source_s, seen_at
+            departure_s, departure_at = self.departure_since
+            if source_s - departure_s >= self.settings.cue_confirm_s:
+                started_at = departure_at.isoformat().replace("+00:00", "Z")
+                updates.append({"kind": "likely_departure", "cue_started_at": started_at,
+                                "visibility": "usable", "confidence": reading.confidence,
+                                "detections": {"complete_departure": True, "seated_remaining": 0}})
+                self.cue_active = True
+        else:
+            self.departure_since = None
+        empty_for = source_s - self.empty_since
+        readiness, reason = self.vacant_readiness(source_s, reading)
         if self.occupancy == "vacant" or empty_for >= self.settings.vacancy_hold_s:
-            updates.extend(self.confident_fact("vacant", "no_seated_person_10s", source_s, reading))
+            updates.extend(self.confident_fact("vacant", reason, source_s, reading, readiness=readiness))
         return updates
+
+    def vacant_readiness(self, source_s, reading):
+        if self.readiness_mode != "detect":
+            return "unknown", "readiness_not_assessed"
+        if not reading.tabletop_visible:
+            self.readiness_since = None
+            return "unknown", "tabletop_blocked"
+        if not reading.dishes_detected and not reading.positive_readiness:
+            self.readiness_since = None
+            return "unknown", "dishes_unsure"
+        candidate = ("needs_clearing", "dishes_detected") if reading.dishes_detected else ("ready", "tabletop_clear")
+        if self.readiness_since is None or self.readiness_since[0] != candidate:
+            self.readiness_since = candidate, source_s
+        if source_s - self.readiness_since[1] >= self.settings.readiness_hold_s:
+            return candidate
+        return "unknown", "dishes_unsure"
+
+    def withdraw_unconfirmed_readiness(self, source_s, reading):
+        if self.occupancy != "vacant" or self.readiness == "unknown":
+            return []
+        reason = "dishes_unsure" if reading.tabletop_visible else "tabletop_blocked"
+        return [self.fact("unknown", reason, source_s, reading)]
 
     def seated_hold_met(self, source_s, reading):
         # Controlled and calibrated readers can supply seated evidence without explicit track IDs.
@@ -134,20 +184,27 @@ class TableStabilizer:
         self.cue_active = False
         return {"kind": "likely_departure_invalidated", "reason": reason}
 
-    def confident_fact(self, occupancy, reason, source_s, reading):
-        if self.occupancy != occupancy or source_s - self.last_published >= self.settings.refresh_s:
-            return [self.fact(occupancy, reason, source_s, reading)]
+    def confident_fact(self, occupancy, reason, source_s, reading, *, readiness):
+        if ((self.occupancy, self.readiness, self.reason) != (occupancy, readiness, reason)
+                or source_s - self.last_published >= self.settings.refresh_s):
+            return [self.fact(occupancy, reason, source_s, reading, readiness=readiness)]
         return []
 
-    def fact(self, occupancy, reason, source_s, reading):
+    def fact(self, occupancy, reason, source_s, reading, *, readiness="unknown"):
         self.occupancy = occupancy
+        self.readiness = readiness
+        self.reason = reason
         self.last_published = source_s
+        detections = {"seated_evidence": reading.seated}
+        if self.readiness_mode == "detect":
+            detections.update(tabletop_visible=reading.tabletop_visible, dishes_detected=reading.dishes_detected,
+                              positive_readiness=reading.positive_readiness)
         return {
             "kind": "table_observation", "occupancy": occupancy,
             "occupant_count": 0 if occupancy == "vacant" else None,
-            "readiness": None if occupancy == "occupied" else "unknown",
+            "readiness": readiness,
             "reason": reason, "confidence": reading.confidence,
-            "detections": {"seated_evidence": reading.seated}, "timings": {},
+            "detections": detections,
         }
 
 
@@ -167,7 +224,9 @@ class PerceptionWorker:
         self.actor, self.provenance = SOURCE_ACTORS[source_kind]
         self.settings = settings
         self.tables = {table["table_id"]: table for table in venue["tables"] if table["monitored"]}
-        self.stabilizers = {table_id: TableStabilizer(settings) for table_id in self.tables}
+        self.stabilizers = {
+            table_id: TableStabilizer(settings, camera["readiness_mode"]) for table_id in self.tables
+        }
         self.cues = {}
 
     @property
@@ -182,7 +241,12 @@ class PerceptionWorker:
                                    "playback": playback, "playback_speed": self.settings.playback_speed,
                                    "frame_hash": frame_hash})
 
-    def observe(self, frame, source_s, readings, *, seen_at: datetime):
+    def observe(self, frame, source_s, readings, *, seen_at: datetime, frame_read_at=None, detected_at=None):
+        timings = {
+            key: at.isoformat().replace("+00:00", "Z") for key, at in (
+                ("frame_read_at", frame_read_at), ("detection_completed_at", detected_at),
+            ) if at is not None
+        }
         for table_id, stabilizer in self.stabilizers.items():
             reading = readings.get(table_id, TableReading(seated=None, confidence=None, visible=False))
             updates = stabilizer.sample(source_s, reading, seen_at)
@@ -196,9 +260,11 @@ class PerceptionWorker:
                 kind = update["kind"]
                 if kind == "likely_departure":
                     self.cues[table_id] = observation_id
+                    created_at = detected_at or seen_at
+                    update["timings"] = {**timings, "cue_created_at": created_at.isoformat().replace("+00:00", "Z")}
                 elif kind == "likely_departure_invalidated":
                     update["invalidates_observation_id"] = self.cues.pop(table_id)
-                self.post("/observations", {**binding, **update, "evidence_id": evidence_id,
+                self.post("/observations", {**binding, "timings": timings, **update, "evidence_id": evidence_id,
                                             "observation_id": observation_id})
 
     def register_evidence(self, frame, binding):
@@ -208,8 +274,8 @@ class PerceptionWorker:
         crop_path = self.directory / f"{evidence_id}_crop.jpg"
         if not frame_path.exists():
             frame.image.save(frame_path, quality=90)
-        polygon = self.tables[binding["table_id"]]["region"]["seating_polygon"]
-        x, y = zip(*polygon, strict=True)
+        region = self.tables[binding["table_id"]]["region"]
+        x, y = zip(*region["seating_polygon"], *region["tabletop_polygon"], strict=True)
         camera_width, camera_height = self.camera_size
         x_scale, y_scale = frame.image.width / camera_width, frame.image.height / camera_height
         box = (int(min(x) * x_scale), int(min(y) * y_scale),
@@ -248,6 +314,7 @@ def run_replay(client, venue, replay, frames, read_tables, evidence_root, settin
     """Start a fresh session and consume one sequential stream at corrected source speed."""
     frames = iter(frames)
     first = next(frames, None)
+    first_read_at = clock()
     cutoff = replay["usable_until_s"]
     if first is None or (cutoff is not None and first.file_time_s >= cutoff):
         raise ValueError("Replay has no usable video frames")
@@ -276,6 +343,7 @@ def run_replay(client, venue, replay, frames, read_tables, evidence_root, settin
             sleep(delay)
 
     for frame in chain((first,), frames):
+        frame_read_at = first_read_at if frame is first else clock()
         file_s = frame.file_time_s
         if not math.isfinite(file_s) or file_s < 0:
             raise ValueError("Invalid replay presentation timestamp")
@@ -307,7 +375,9 @@ def run_replay(client, venue, replay, frames, read_tables, evidence_root, settin
         if fresh and source_s >= next_sample:
             wait_for(source_s)
             seen_at = clock()
-            worker.observe(frame, source_s, read_tables(frame, source_s), seen_at=seen_at)
+            readings = read_tables(frame, source_s)
+            worker.observe(frame, source_s, readings, seen_at=seen_at,
+                           frame_read_at=frame_read_at, detected_at=clock())
             period_s = 1 / worker.sample_hz
             next_sample = max(next_sample + period_s, source_s + period_s / 2)
 
@@ -364,7 +434,8 @@ def main():
             with open_video(args.clip_root / replay["clip"]) as frames:
                 obstruction_fraction = args.obstruction_fraction or venue["camera"].get("obstruction_fraction", 0.40)
                 readings = YoloPeople(venue, args.weights, args.device, args.confidence,
-                                      args.stationary_fraction, obstruction_fraction)
+                                      args.stationary_fraction, obstruction_fraction,
+                                      max_sample_gap_s=settings.max_sample_gap_s)
                 result = run_replay(client, venue, replay, frames, readings, args.evidence_root, settings)
     except httpx.HTTPStatusError as error:
         parser.exit(1, f"{error.request.method} {error.request.url.path}: {error.response.text}\n")

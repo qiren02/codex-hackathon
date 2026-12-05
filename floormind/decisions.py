@@ -7,6 +7,9 @@ from .state import Rejected
 from .task_lifecycle import bound_evidence, by_id
 
 
+RANKING_CHOICES = ("rank_pending", "assign_top")
+
+
 def identifier(value, prefix):
     return isinstance(value, str) and value.startswith(prefix + "_") and len(value) > len(prefix) + 1
 
@@ -53,6 +56,8 @@ def contextual_tables(tx, target_tables):
 
 
 def ranking_status(tx, body):
+    if body.get("choice") not in RANKING_CHOICES:
+        return "invalid"
     order = body.get("candidate_ids")
     items = body.get("items")
     if (not isinstance(order, list) or not all(identifier(candidate, "cnd") for candidate in order)
