@@ -1,0 +1,31 @@
+{
+  "venue_id": "venue_oshxona",
+  "camera_id": "cam_oshxona_1",
+  "segment_id": "seg_1",
+  "timed": {
+    "table_id": "tbl_01",
+    "start": {"time": 0, "occupancy": "occupied", "readiness": "unknown"},
+    "cue": {"time": 5, "visibility": "usable", "confidence": 0.92},
+    "brief_absence": {"confidence": 0.65},
+    "blocked_view": {"visibility": "blocked", "confidence": 0.3},
+    "ready": {"time": 8, "occupancy": "vacant", "readiness": "ready"}
+  },
+  "context": {
+    "initial": {
+      "tbl_01": ["occupied", "unknown"],
+      "tbl_02": ["occupied", "unknown"],
+      "tbl_03": ["vacant", "unknown"],
+      "tbl_04": ["vacant", "ready"]
+    },
+    "f1b_readiness": {"tbl_03": "ready"},
+    "clearing": {"tbl_01": 30, "tbl_02": 45},
+    "waiting_party": {"time": 60, "size": 4},
+    "release_time": 75,
+    "ben_available_time": 100,
+    "ready_time": 140
+  },
+  "staff": {
+    "aisha": {"staff_id": "stf_aisha", "name": "Aisha", "role": "server"},
+    "ben": {"staff_id": "stf_ben", "name": "Ben", "role": "server"}
+  }
+}

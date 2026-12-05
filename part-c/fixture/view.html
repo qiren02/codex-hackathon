@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FloorMind fixture rehearsal</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #121916; color: #e5ede7; }
+  body { max-width: 70rem; margin: auto; padding: 2rem clamp(1rem, 4vw, 3rem); }
+  h1, h2, h3, p { margin: 0 0 .6rem; }
+  h1 { font-size: 2rem; letter-spacing: -.04em; }
+  h2 { font-size: 1.2rem; }
+  h3 { font-size: 1rem; }
+  header { margin-bottom: 1.5rem; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr)); gap: 1rem; }
+  section { background: #1b2720; border: 1px solid #3c5042; border-radius: 12px; padding: 1.25rem; }
+  .label { color: #9cdeb2; }
+  .quiet { color: #b3c8b8; overflow-wrap: anywhere; }
+  article { border-top: 1px solid #3c5042; padding: .75rem 0; }
+  details { margin-top: .8rem; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  button, select { color: #101b14; background: #abdfb7; border: 0; border-radius: 6px; padding: .35rem .7rem; font: inherit; margin: .25rem; }
+  button:disabled { opacity: .5; }
+</style>
+<header>
+  <h1>FloorMind</h1>
+  <p class="label" id="run">Fixture rehearsal · simulated world · scripted model</p>
+  <p id="connection" role="status" class="quiet">Waiting for fixture session</p>
+</header>
+<main>
+  <section><h2>Operator queue</h2><div id="queue"></div></section>
+  <section><h2>Staff work</h2><label>Server <select id="server"><option value="">All servers</option></select></label><div id="tasks"></div><p id="error" role="status"></p></section>
+  <section><h2>Owner summary</h2><div id="owner"></div></section>
+  <section><h2>Run evidence</h2><div id="audit"></div><details><summary>Current snapshot</summary><pre id="raw"></pre></details></section>
+</main>
+<script type="module">
+  import {staffRows} from '/surface.mjs';
+  const byId = id => document.getElementById(id);
+  let snapshot;
+  const rendered = new Map();
+  const pendingPaint = new Set();
+  const pendingWrites = new Set();
+  const add = (parent, tag, value, style) => {
+    const element = document.createElement(tag);
+    element.textContent = value;
+    if (style) element.className = style;
+    parent.append(element);
+    return element;
+  };
+  const table = id => snapshot.tables.find(record => record.table_id === id)?.label ?? id;
+  const person = id => snapshot.staff.find(record => record.staff_id === id)?.name ?? id;
+
+  function paintAudit() {
+    const panel = byId('audit');
+    panel.replaceChildren();
+    for (const value of rendered.values()) add(panel, 'p', `First actionable render · ${value.task_id} · ${value.at}`);
+    for (const decision of snapshot.decisions.slice(-6).reverse()) {
+      add(panel, 'p', `${decision.kind} · ${decision.choice ?? 'no choice'} · ${decision.status} · ${decision.commit_result ?? 'no assignment'}`);
+    }
+  }
+
+  async function postTask(task, action, button, outcome) {
+    const session = snapshot.session_id;
+    const key = `${session}:${task.task_id}:${action}`;
+    if (pendingWrites.has(key)) return;
+    pendingWrites.add(key);
+    button.disabled = true;
+    byId('error').textContent = '';
+    try {
+      const response = await fetch(`/tasks/${encodeURIComponent(task.task_id)}/${action}`, {
+        method: 'POST', headers: {'content-type': 'application/json'},
+        body: JSON.stringify({session_id: session, command_id: key, staff_id: task.assignee_staff_id, outcome}),
+      });
+      if (!response.ok) {
+        const body = await response.json();
+        throw new Error(body.reasons?.join(', ') ?? body.error);
+      }
+      await refresh();
+    } catch (error) {
+      byId('error').textContent = error.message;
+    } finally {
+      pendingWrites.delete(key);
+      button.disabled = false;
+    }
+  }
+
+  function paint() {
+    const queue = byId('queue');
+    const tasks = byId('tasks');
+    const owner = byId('owner');
+    for (const node of [queue, tasks, owner]) node.replaceChildren();
+    const hold = snapshot.dispatch_hold;
+    add(queue, 'p', hold.hold ? `Dispatch held${hold.reason ? ' · ' + hold.reason : ''}` : 'Dispatch released', 'label');
+    const ranking = snapshot.ranking;
+    if (!ranking || ranking.status !== 'current') add(queue, 'p', ranking ? 'Ranking stale' : 'Queue unavailable');
+    if (ranking?.status === 'current' && !ranking.items.length) add(queue, 'p', 'No pending tasks');
+    for (const item of ranking?.items ?? []) {
+      const candidate = snapshot.candidates.find(record => record.candidate_id === item.candidate_id);
+      const row = add(queue, 'article', '');
+      add(row, 'h3', `${item.rank}. ${table(candidate?.table_id)}`);
+      add(row, 'p', item.reason);
+      if (candidate?.hold_reason) add(row, 'p', candidate.hold_reason, 'quiet');
+      add(row, 'p', item.evidence_ids.join(', '), 'quiet');
+    }
+    const selected = byId('server').value;
+    byId('server').replaceChildren(new Option('All servers', ''), ...snapshot.staff.map(record => new Option(record.name, record.staff_id)));
+    if (snapshot.staff.some(record => record.staff_id === selected)) byId('server').value = selected;
+    const selectedStaffId = byId('server').value;
+    const rows = staffRows(snapshot, selectedStaffId);
+    if (!rows.length) add(tasks, 'p', 'No tasks for this selection');
+    for (const task of rows) {
+      const row = add(tasks, 'article', '');
+      add(row, 'h3', `${task.table_label} · ${task.task_type === 'readiness_check' ? 'Check readiness' : 'Clear table'}`);
+      add(row, 'p', `${person(task.assignee_staff_id)} · ${task.status}`);
+      add(row, 'p', task.reason);
+      add(row, 'p', task.evidence_ids.join(', '), 'quiet');
+      if (task.verification?.origin === 'test_harness') add(row, 'p', 'Simulated verification', 'label');
+      add(row, 'p', `Physical outcome · ${task.physical_outcome.status}${task.physical_outcome.provenance ? ' · simulated' : ''}`, 'quiet');
+      if (task.reported?.outcome) add(row, 'p', 'Staff report · ' + task.reported.outcome.replaceAll('_', ' '), 'quiet');
+      if (!task.actionable) continue;
+      if (task.status === 'assigned') {
+        const ack = add(row, 'button', 'Acknowledge');
+        ack.addEventListener('click', () => postTask(task, 'ack', ack));
+      }
+      const done = add(row, 'button', 'Report table ready');
+      done.addEventListener('click', () => postTask(task, 'report-done', done, 'table_ready'));
+      const notReady = add(row, 'button', 'Report table not ready');
+      notReady.addEventListener('click', () => postTask(task, 'report-done', notReady, 'table_not_ready'));
+      if (!selectedStaffId || selectedStaffId !== task.assignee_staff_id) continue;
+      const key = `${snapshot.session_id}:${task.task_id}`;
+      if (rendered.has(key) || pendingPaint.has(key)) continue;
+      const sessionId = snapshot.session_id;
+      pendingPaint.add(key);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        pendingPaint.delete(key);
+        if (document.visibilityState !== 'visible' || snapshot.session_id !== sessionId || byId('server').value !== selectedStaffId
+          || !row.isConnected || done.disabled || !done.getClientRects().length) return;
+        const bounds = done.getBoundingClientRect();
+        if (bounds.bottom <= 0 || bounds.top >= innerHeight || bounds.right <= 0 || bounds.left >= innerWidth) return;
+        const record = {session_id: sessionId, selected_staff_id: selectedStaffId, incident_id: task.incident_id, task_id: task.task_id,
+          at: new Date().toISOString(), mode: 'fixture_browser'};
+        rendered.set(key, record);
+        console.info('floormind_first_actionable', JSON.stringify(record));
+        void fetch('/fixture/render', {
+          method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(record),
+        }).catch(() => {});
+        paintAudit();
+      }));
+    }
+    const summary = snapshot.owner_summary;
+    add(owner, 'p', summary.status + (summary.provenance === 'simulation' ? ' · simulated' : ''), 'label');
+    if (summary.next_action) add(owner, 'p', summary.next_action);
+    if (summary.window) add(owner, 'p', `Source window ${summary.window.from_video_s}–${summary.window.to_video_s} seconds`, 'quiet');
+    if (summary.coverage) add(owner, 'pre', JSON.stringify(summary.coverage, null, 2), 'quiet');
+    for (const item of summary.constraints ?? []) {
+      add(owner, 'p', `${item.kind}${item.observed_delay_s == null ? '' : ' · ' + item.observed_delay_s + 's'}`);
+      if (item.evidence_ids.length) add(owner, 'p', item.evidence_ids.join(', '), 'quiet');
+    }
+    byId('raw').textContent = JSON.stringify(snapshot, null, 2);
+    paintAudit();
+  }
+
+  let fetching = false;
+  async function refresh() {
+    if (fetching) return;
+    fetching = true;
+    try {
+      const response = await fetch('/state', {cache: 'no-store'});
+      if (!response.ok) throw new Error('State unavailable');
+      const next = await response.json();
+      if (snapshot && next.session_id === snapshot.session_id && next.revision <= snapshot.revision) {
+        byId('connection').textContent = `${snapshot.label} · revision ${snapshot.revision}`;
+        return;
+      }
+      if (snapshot?.session_id !== next.session_id) {
+        rendered.clear();
+        pendingPaint.clear();
+        byId('error').textContent = '';
+      }
+      snapshot = next;
+      byId('connection').textContent = `${next.label} · revision ${next.revision}`;
+      paint();
+    } catch (error) {
+      byId('connection').textContent = snapshot ? `Refresh failed · displaying revision ${snapshot.revision}` : error.message;
+    } finally {
+      fetching = false;
+    }
+  }
+  byId('server').addEventListener('change', () => { if (snapshot) paint(); });
+  document.addEventListener('visibilitychange', () => { if (snapshot) paint(); });
+  window.addEventListener('scroll', () => {
+    if (!snapshot) return;
+    const rows = staffRows(snapshot, byId('server').value);
+    if (rows.some(task => task.actionable && !rendered.has(`${snapshot.session_id}:${task.task_id}`))) paint();
+  }, {passive: true});
+  refresh();
+  setInterval(refresh, 500);
+</script>
+</html>
