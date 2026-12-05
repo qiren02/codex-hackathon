@@ -13,6 +13,8 @@
 | **15:00–16:00 · Rehearse the submitted path** | Run connected inference on the demo laptop. Use permitted continuous moving footage when available, or clearly labeled fixture inputs. Capture a recording and verify the intended commit on laptop two. | Show fresh decisions for arrival and staff availability. Label any simulated or manual inputs. Use the recording if API or venue connection fails. |
 | **16:00–16:30 · Submit** | Integration owner checks commit, CI, local startup instructions and judge access. | Submit early. Keep this window for release blockers and submission, with no feature additions. |
 
+Use the [public submission walkthrough](part-b-demo-run-sheet.md#public-submission-walkthrough) for the judge-facing link and the connected replay for backend checks. Verify both the Twin-first player and direct simulated T2 task before submission.
+
 ## Shared fixture handoff
 
 Part A owns the fixture-to-state path and single writer. Part C supplies policy and decision checks. Part B owns the adapter and browser cases. By 11:00 all three consume the same fixture snapshot. Part A should smoke-test decoding, YOLO and GPU availability early, with a CPU fallback, while prioritizing the fixture-to-state path over detector tuning.
