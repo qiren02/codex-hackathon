@@ -1,0 +1,315 @@
+"""Source-time table reduction and wall-time feed health."""
+
+import hashlib
+import json
+from datetime import datetime
+
+from .evidence import valid_index, valid_time, validate_source
+from .state import Rejected, timestamp
+
+
+FEED_LOSS = {"frozen": "feed_frozen", "worker_down": "worker_down", "ended": "feed_ended"}
+
+
+def seconds_since(now, at):
+    return (now - datetime.fromisoformat(at)).total_seconds()
+
+
+def set_feed_status(tx, status):
+    feed = tx.state["feed"]
+    if feed["status"] == status:
+        return
+    previous = feed["status"]
+    feed["status"] = status
+    tx.emit("feed_status_changed", "system", "inferred", {"status": status, "previous": previous})
+    for table in tx.state["tables"]:
+        if status == "paused":
+            table["stale"] = True
+        elif status in FEED_LOSS:
+            unknown_table(tx, table, FEED_LOSS[status])
+
+
+def table_state(occupancy, readiness):
+    if occupancy == "occupied":
+        return "occupied"
+    if occupancy == "vacant" and readiness in ("ready", "needs_clearing"):
+        return readiness
+    return "unknown"
+
+
+def publish_table(tx, table, fields, actor, video_time, *, event_id=None):
+    facts_changed = any(table[key] != fields[key] for key in ("occupancy", "readiness"))
+    old_facts = {key: table[key] for key in ("occupancy", "readiness", "occupant_count")}
+    table.update(fields)
+    if facts_changed:
+        table["table_rev"] += 1
+        table["state_since_video_s"] = video_time
+    if facts_changed or any(table[key] != value for key, value in old_facts.items()):
+        tx.emit("table_state_changed", actor, table["provenance"], table.copy(), video_time, event_id=event_id)
+    if facts_changed:
+        tx.mark_operational_change(table["table_id"])
+    return facts_changed or old_facts["occupant_count"] != table["occupant_count"]
+
+
+def unknown_table(tx, table, reason, *, video_time=None):
+    if tx.state["mode"] == "replay" and not table["monitored"]:
+        return
+    video_time = tx.state["video_time_s"] if video_time is None else video_time
+    # The last image remains inspectable as historical evidence, but is never fresh.
+    publish_table(tx, table, {
+        "occupancy": "unknown", "occupant_count": None, "readiness": "unknown",
+        "perception_state": "unknown", "reason": reason, "confidence": None,
+        "provenance": "inferred", "stale": True,
+    }, "system", video_time)
+
+
+def check_table_freshness(tx):
+    if tx.state["feed"]["status"] != "playing":
+        return
+    for table in tx.state["tables"]:
+        last_reliable = table["last_reliable_video_s"]
+        if last_reliable is not None and tx.state["video_time_s"] - last_reliable > 15:
+            unknown_table(tx, table, "stale")
+
+
+def check_feed_wall_time(tx):
+    if tx.state is None:
+        return
+    feed = tx.state["feed"]
+    if feed["status"] == "ended":
+        return
+    last_contact = feed["worker_heartbeat_at"] or tx.runtime["started_at"]
+    if seconds_since(tx.now, last_contact) >= 10:
+        set_feed_status(tx, "worker_down")
+        return
+    if tx.runtime.get("playback", "playing") == "paused":
+        set_feed_status(tx, "paused")
+        return
+    last_frame_change = tx.runtime["last_frame_change_at"] or tx.runtime["playing_since"]
+    # Frames from before a pause or a playback-speed change do not spend the new window.
+    last_activity = max(datetime.fromisoformat(last_frame_change), datetime.fromisoformat(tx.runtime["playing_since"]))
+    if feed["worker_heartbeat_at"] and (tx.now - last_activity).total_seconds() >= 5 / feed["playback_speed"]:
+        set_feed_status(tx, "frozen")
+
+
+def projected_state(tx):
+    feed = tx.state["feed"]
+    heartbeat_at = feed["worker_heartbeat_at"]
+    return {
+        **tx.state, "revision": tx.revision,
+        "feed": {**feed, "worker_heartbeat_age_s": seconds_since(tx.now, heartbeat_at) if heartbeat_at else None},
+    }
+
+
+def newer_frame(candidate, previous):
+    if previous is None:
+        return True
+    if candidate["video_time_s"] <= previous["video_time_s"]:
+        return False
+    index, previous_index = candidate["frame_index"], previous["frame_index"]
+    if index is not None and previous_index is not None and index <= previous_index:
+        return False
+    for field in ("frame_hash", "frame_sha256", "pixel_hash"):
+        if candidate.get(field) and candidate[field] == previous.get(field):
+            return False
+    return True
+
+
+def register_feed_frame(tx, frame):
+    previous = tx.runtime["feed_frame"]
+    identity = [frame["frame_index"], frame["video_time_s"]]
+    hashes = {f"{key}:{frame[key]}" for key in ("frame_hash", "frame_sha256", "pixel_hash") if frame.get(key)}
+    seen = tx.runtime.setdefault("seen_feed_hashes", {})
+    if not newer_frame(frame, previous):
+        if identity == [previous["frame_index"], previous["video_time_s"]]:
+            for field in ("frame_hash", "frame_sha256", "pixel_hash"):
+                if field in frame:
+                    previous.setdefault(field, frame[field])
+            for key in hashes:
+                seen.setdefault(key, identity)
+        return False
+    if frame.get("repeated_frame") or any(key in seen and seen[key] != identity for key in hashes):
+        return False
+    for key in hashes:
+        seen[key] = identity
+    tx.runtime["feed_frame"] = frame
+    at = timestamp(tx.now)
+    tx.state["video_time_s"] = max(tx.state["video_time_s"], frame["video_time_s"])
+    tx.state["feed"].update(last_new_frame_video_s=frame["video_time_s"], last_new_frame_at=at)
+    tx.runtime["last_frame_change_at"] = at
+    return True
+
+
+def heartbeat(tx, body):
+    video_time = body.get("video_time_s")
+    index = body.get("frame_index")
+    playback = body.get("playback")
+    speed = body.get("playback_speed")
+    if body.get("segment_id") != tx.state["segment_id"]:
+        raise Rejected("unexpected_segment")
+    if playback not in ("playing", "paused", "ended") or not valid_time(speed) or speed <= 0:
+        raise Rejected("invalid_playback")
+    if not valid_time(video_time) or not valid_index(index):
+        raise Rejected("invalid_frame")
+    feed = tx.state["feed"]
+    if feed["status"] == "ended" and playback != "ended":
+        raise Rejected("feed_ended")
+
+    frame = {"video_time_s": video_time, "frame_index": index}
+    for field in ("frame_hash", "frame_sha256"):
+        value = body.get(field)
+        if value is not None:
+            if not isinstance(value, str) or not value or len(value) > 128:
+                raise Rejected("invalid_frame_hash")
+            frame[field] = value
+    stored_frame = tx.frame(tx.state["segment_id"], index)
+    if stored_frame:
+        meta = json.loads(stored_frame["metadata"])
+        if meta["video_time_s"] != video_time:
+            raise Rejected("frame_identity_conflict")
+        if "frame_sha256" in frame and frame["frame_sha256"] != meta["frame_sha256"]:
+            raise Rejected("frame_identity_conflict")
+        frame.update(meta)
+        frame["repeated_frame"] = tx.repeated_frame(tx.state["segment_id"], index, meta["pixel_hash"])
+
+    at = timestamp(tx.now)
+    was_paused = tx.runtime.get("playback") == "paused"
+    speed_changed = feed["playback_speed"] != speed
+    feed.update(worker_heartbeat_at=at, playback_speed=speed)
+    tx.runtime["playback"] = playback
+    if playback in ("paused", "ended"):
+        set_feed_status(tx, playback)
+    else:
+        if was_paused or speed_changed:
+            tx.runtime["playing_since"] = at
+        advanced = register_feed_frame(tx, frame)
+        if advanced or was_paused or feed["status"] == "worker_down":
+            set_feed_status(tx, "playing")
+        check_feed_wall_time(tx)
+        check_table_freshness(tx)
+    return {"status": feed["status"]}
+
+
+def observation_frame(tx, table, body, video_time):
+    evidence_id = body.get("evidence_id")
+    if evidence_id is not None:
+        if not isinstance(evidence_id, str):
+            raise Rejected("unknown_evidence")
+        evidence = tx.evidence(evidence_id)
+        if evidence is None:
+            raise Rejected("unknown_evidence")
+        if evidence["table_id"] != table["table_id"] or evidence["video_time_s"] != video_time:
+            raise Rejected("evidence_binding_mismatch")
+        if any(key in body and body[key] != evidence[key] for key in ("frame_index", "segment_id", "camera_id")):
+            raise Rejected("evidence_binding_mismatch")
+        return {
+            key: evidence[key]
+            for key in ("video_time_s", "frame_index", "pixel_hash", "frame_sha256", "repeated_frame")
+        }
+
+    index = body.get("frame_index")
+    if index is not None and not valid_index(index):
+        raise Rejected("invalid_frame")
+    feed_frame = tx.runtime["feed_frame"]
+    if feed_frame and feed_frame["video_time_s"] == video_time and index in (None, feed_frame["frame_index"]):
+        return feed_frame.copy()
+    return {"video_time_s": video_time, "frame_index": index}
+
+
+def table_observation(tx, body):
+    table = tx.table(body.get("table_id"))
+    if tx.state["mode"] == "replay" and not table["monitored"]:
+        raise Rejected("not_monitored")
+    if body.get("segment_id", tx.state["segment_id"]) != tx.state["segment_id"]:
+        raise Rejected("unexpected_segment")
+    if body.get("camera_id", tx.runtime["camera"]["camera_id"]) != tx.runtime["camera"]["camera_id"]:
+        raise Rejected("unknown_camera")
+    feed = tx.state["feed"]
+    if feed["status"] in ("paused", "worker_down", "ended"):
+        raise Rejected({
+            "paused": "feed_paused", "worker_down": "worker_down", "ended": "feed_ended",
+        }[feed["status"]])
+
+    video_time = body.get("video_time_s")
+    occupancy = body.get("occupancy")
+    readiness = body.get("readiness")
+    count = body.get("occupant_count")
+    reason = body.get("reason")
+    confidence = body.get("confidence")
+    if not valid_time(video_time) or occupancy not in ("occupied", "vacant", "unknown"):
+        raise Rejected("invalid_table_observation")
+    if not isinstance(reason, str) or not reason or (confidence is not None and
+            (not valid_time(confidence) or confidence > 1)):
+        raise Rejected("invalid_table_observation")
+    if readiness not in ("ready", "needs_clearing", "unknown", None):
+        raise Rejected("invalid_readiness")
+    if count is not None and (type(count) is not int or count < 0):
+        raise Rejected("invalid_occupant_count")
+    if occupancy == "unknown" or reason == "view_blocked":
+        occupancy, count, readiness = "unknown", None, "unknown"
+    elif occupancy == "occupied":
+        if count == 0 or readiness not in ("unknown", None):
+            raise Rejected("invalid_table_observation")
+    elif (count is not None and count != 0) or readiness is None:
+        raise Rejected("invalid_table_observation")
+    if tx.state["mode"] == "replay" and tx.runtime["camera"]["readiness_mode"] == "off":
+        readiness = None if occupancy == "occupied" and readiness is None else "unknown"
+        if occupancy != "unknown" and reason in ("tabletop_clear", "dishes_detected", "dishes_unsure"):
+            reason = "readiness_not_assessed"
+
+    frame = observation_frame(tx, table, body, video_time)
+    record = tx.runtime["table_frames"]
+    table_id = table["table_id"]
+    previous = record.get(table_id)
+    evidence_id = body.get("evidence_id")
+    if (frame.get("repeated_frame") or not newer_frame(frame, previous)
+            or tx.state["video_time_s"] - video_time > 15
+            or (feed["status"] == "frozen" and not newer_frame(frame, tx.runtime["feed_frame"]))):
+        return {"table_id": table_id, "result": "ignored", "table_rev": table["table_rev"]}
+
+    advanced = register_feed_frame(tx, frame)
+    if advanced and feed["status"] == "frozen":
+        set_feed_status(tx, "playing")
+    record[table_id] = frame
+    fields = {
+        "occupancy": occupancy, "occupant_count": count, "readiness": readiness,
+        "perception_state": table_state(occupancy, readiness), "reason": reason,
+        "confidence": confidence, "provenance": body["provenance"], "stale": False,
+        "evidence_id": evidence_id,
+        "evidence_crop_url": f"/evidence/{evidence_id}/crop.jpg" if evidence_id else None,
+    }
+    if occupancy != "unknown":
+        fields["last_reliable_video_s"] = video_time
+    identity = json.dumps([tx.session_id, table_id, frame["frame_index"], video_time])
+    event_id = f"evt_{hashlib.sha256(identity.encode()).hexdigest()[:16]}"
+    changed = publish_table(tx, table, fields, body["actor"], video_time, event_id=event_id)
+    awaiting_outcome = any(table[key] for key in ("open_incident_ids", "open_candidate_ids", "open_task_ids"))
+    if not changed and occupancy != "unknown" and evidence_id and awaiting_outcome:
+        tx.emit("table_evidence_refreshed", body["actor"], body["provenance"], {
+            "table_id": table_id, "table_rev": table["table_rev"], "evidence_id": evidence_id,
+        }, video_time)
+    check_table_freshness(tx)
+    return {"table_id": table_id, "result": "changed" if changed else "refreshed", "table_rev": table["table_rev"]}
+
+
+def observe(tx, body, additional_handlers):
+    validate_source(tx, body)
+    kind = body.get("kind")
+    if kind == "heartbeat":
+        return heartbeat(tx, body)
+    if kind == "table_observation":
+        identifier = body.get("observation_id")
+        if identifier is None:
+            return table_observation(tx, body)
+        if not isinstance(identifier, str) or not identifier.startswith("obs_") or len(identifier) <= 4:
+            raise Rejected("invalid_observation_id")
+        recalled = tx.recalled("table_observation", identifier)
+        if recalled is not None:
+            return recalled
+        result = table_observation(tx, body)
+        tx.remember("table_observation", identifier, result)
+        return result
+    handler = additional_handlers.get(kind) if isinstance(kind, str) else None
+    if handler is None:
+        raise Rejected("unknown_observation_kind")
+    return handler(tx, body)

@@ -21,3 +21,21 @@ Try the [public FloorMind prototype](https://floormind-shift-demo.nishynair.chat
 - Find the two sample clips in [assets/replay](assets/replay).
 
 The integration contract is a proposal pending team sign-off.
+
+## Run the shared fixture API
+
+From the repository root, start the Python 3.12 service with uv.
+
+```sh
+uv sync
+uv run uvicorn floormind.api:app --host 127.0.0.1 --port 8000
+```
+
+In another terminal, run F0. It starts a fresh Oshxona fixture session and sends scripted inputs through the public HTTP routes. The frame and crop images are generated diagrams labeled simulation.
+
+```sh
+uv run python -m floormind.fixtures f0
+curl http://127.0.0.1:8000/state
+```
+
+The player prints the session ID for `GET /events?session_id=…&after=0`. Part B reads `GET /venue` and polls `GET /state`. Run `uv run pytest` to check the HTTP API. The default database and incoming evidence directory are under `.floormind/`. Set `FLOORMIND_DB` or `FLOORMIND_EVIDENCE_ROOT` to use another local path. The API and the fixture player must share the same evidence directory.

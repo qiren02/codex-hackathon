@@ -1,0 +1,300 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from floormind.api import create_app
+
+
+@pytest.fixture
+def wall_clock():
+    class Clock:
+        def __init__(self):
+            self.now = datetime(2026, 12, 5, 4, tzinfo=UTC)
+
+        def __call__(self):
+            return self.now
+
+        def advance(self, seconds):
+            self.now += timedelta(seconds=seconds)
+
+    return Clock()
+
+
+@pytest.fixture
+def client(tmp_path, wall_clock):
+    with TestClient(create_app(tmp_path / "state.sqlite3", clock=wall_clock, evidence_root=tmp_path / "evidence")) as client:
+        yield client
+
+
+def start(client, command_id="cmd_start", **overrides):
+    request = {
+        "command_id": command_id,
+        "venue_id": "venue_oshxona",
+        "mode": "fixture",
+        "label": "F0",
+        "initial_dispatch_hold": True,
+        **overrides,
+    }
+    response = client.post("/sessions", json=request)
+    assert response.status_code == 201, response.json()
+    return response.json()["session_id"]
+
+
+def test_fixture_session_exposes_the_shared_layout_snapshot_and_first_event(client):
+    session = start(client)
+    venue = client.get("/venue").json()
+    state = client.get("/state").json()
+    assert venue["camera"]["camera_id"] == "cam_oshxona_1"
+    assert [(table["table_id"], table["capacity"]) for table in venue["tables"]] == [
+        ("tbl_01", 2), ("tbl_02", 4), ("tbl_03", 4), ("tbl_04", 2)
+    ]
+    assert state["session_id"] == session
+    assert state["revision"] == 1
+    assert state["replay_id"] is None
+    assert state["footage_kind"] == "none"
+    assert state["segment_id"] == "seg_1"
+    assert state["dispatch_hold"]["hold"] is True
+    assert {table["occupancy"] for table in state["tables"]} == {"unknown"}
+    assert state["owner_summary"] == {"status": "unavailable"}
+    assert state["ranking"] is None
+    assert not state["tasks"]
+    events = client.get("/events", params={"session_id": session, "after": 0}).json()
+    assert [(event["cursor"], event["type"]) for event in events["events"]] == [
+        (1, "session_started")
+    ]
+    assert events["events"][0]["session_id"] == session
+
+
+def post(client, session, command_id, route, **body):
+    response = client.post(route, json={"session_id": session, "command_id": command_id, **body})
+    assert response.status_code == 200, response.json()
+    return response.json()
+
+
+def test_host_staff_and_dispatch_inputs_share_the_snapshot_and_event_log(client):
+    session = start(client)
+    party = post(client, session, "cmd_party", "/host/parties", size=2, status="waiting", source="host")
+    post(client, session, "cmd_size", "/host/parties",
+         party_id=party["party_id"], size=4, status="waiting", source="host")
+    post(client, session, "cmd_same", "/host/parties",
+         party_id=party["party_id"], size=4, status="waiting", source="host")
+    waiting = client.get("/state").json()
+    assert waiting["stamps"]["demand_rev"] == 2
+    assert waiting["waiting_parties"][0]["size"] == 4
+
+    post(client, session, "cmd_seat", "/host/parties",
+         party_id=party["party_id"], size=4, status="seated", table_id="tbl_02", source="host")
+    post(client, session, "cmd_leave", "/host/parties",
+         party_id=party["party_id"], size=4, status="left", source="host")
+    post(client, session, "cmd_server", "/staff/checkins",
+         staff_id="stf_aisha", name="Aisha", role="server", status="in")
+    assert client.get("/state").json()["staff"][0]["eligible_for_new_task"] is True
+    post(client, session, "cmd_busy", "/staff/stf_aisha/availability", available=False)
+    post(client, session, "cmd_release", "/dispatch/hold", hold=False, reason="Operator released")
+    state = client.get("/state").json()
+    assert state["waiting_parties"][0]["status"] == "left"
+    assert state["stamps"] == {"demand_rev": 4, "staff_rev": 2, "candidate_rev": 0}
+    assert state["staff"][0]["eligible_for_new_task"] is False
+    assert state["dispatch_hold"]["hold"] is False
+    assert state["tasks"] == []
+    events = client.get("/events", params={"session_id": session, "after": 1}).json()["events"]
+    assert [event["type"] for event in events] == [
+        "waiting_party_changed", "waiting_party_changed", "waiting_party_changed", "waiting_party_changed",
+        "staff_checked_in", "staff_availability_changed", "dispatch_hold_changed",
+    ]
+    assert {event["provenance"] for event in events} == {"external"}
+
+
+def test_f0_sends_simulated_facts_through_the_write_routes(client, tmp_path):
+    from floormind.fixtures import play_fixture
+
+    snapshots = []
+    result = play_fixture(client, "f0", evidence_root=tmp_path / "evidence",
+                          on_step=lambda step, _: snapshots.append(client.get("/state").json()))
+    states = [next(table for table in snapshot["tables"] if table["table_id"] == "tbl_02")
+              for step, snapshot in zip(result.steps, snapshots, strict=True)
+              if step["path"] == "/observations" and step["body"]["kind"] == "table_observation"]
+    assert [(table["occupancy"], table["occupant_count"], table["readiness"]) for table in states] == [
+        ("vacant", 0, "ready"),
+        ("vacant", 0, "ready"),
+        ("unknown", None, "unknown"),
+        ("vacant", 0, "unknown"),
+        ("vacant", 0, "ready"),
+    ]
+    assert all(table["provenance"] == "simulation" for table in states)
+    assert all(snapshot["tasks"] == [] for snapshot in snapshots)
+    assert states[0]["table_rev"] == states[1]["table_rev"]
+    last = states[-1]
+    metadata = client.get(f"/evidence/{last['evidence_id']}").json()
+    assert (metadata["session_id"], metadata["table_id"], metadata["camera_id"],
+            metadata["video_time_s"], metadata["source_kind"]) == (
+        result.session_id, "tbl_02", "cam_oshxona_1", 24, "fixture_script"
+    )
+    for image_url in (last["evidence_crop_url"], f"/evidence/{last['evidence_id']}/frame.jpg"):
+        response = client.get(image_url)
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/jpeg"
+        assert response.content.startswith(b"\xff\xd8")
+    events = client.get("/events", params={"session_id": result.session_id}).json()["events"]
+    changed = [event for event in events if event["type"] == "table_state_changed"]
+    assert len(changed) == 4
+    assert all((event["actor"], event["provenance"]) == ("fixture", "simulation") for event in changed)
+
+
+def fixture_heartbeat(client, session, command_id, index, video_time, playback="playing", speed=1, **fields):
+    return post(client, session, command_id, "/observations",
+                kind="heartbeat", actor="fixture", provenance="simulation",
+                segment_id="seg_1", frame_index=index, video_time_s=video_time,
+                playback=playback, playback_speed=speed, **fields)
+
+
+def fixture_table(client, session, command_id, table_id, video_time, **fields):
+    observation = {
+        "kind": "table_observation", "actor": "fixture", "provenance": "simulation",
+        "table_id": table_id, "video_time_s": video_time,
+        "occupancy": "vacant", "occupant_count": 0, "readiness": "ready",
+        "reason": "tabletop_clear", "confidence": 0.9, "detections": {}, "timings": {},
+        **fields,
+    }
+    return post(client, session, command_id, "/observations", **observation)
+
+
+def test_feed_uses_wall_time_for_pause_freeze_worker_timeout_and_end(client, wall_clock):
+    session = start(client)
+    fixture_heartbeat(client, session, "cmd_heartbeat", 0, 0, speed=2, frame_hash="first")
+    fixture_table(client, session, "cmd_ready", "tbl_02", 0)
+    wall_clock.advance(1)
+    fixture_heartbeat(client, session, "cmd_pause", 0, 0, "paused", speed=2)
+    wall_clock.advance(4)
+    state = client.get("/state").json()
+    assert state["feed"]["status"] == "paused"
+    assert state["tables"][1]["occupancy"] == "vacant"
+    assert state["tables"][1]["stale"] is True
+
+    fixture_heartbeat(client, session, "cmd_resume", 0, 0, speed=2)
+    fixture_heartbeat(client, session, "cmd_new", 30, 2, speed=2, frame_hash="second")
+    fixture_table(client, session, "cmd_restore", "tbl_02", 2)
+    wall_clock.advance(2)
+    fixture_heartbeat(client, session, "cmd_held", 31, 4, speed=2, frame_hash="second")
+    assert client.get("/state").json()["feed"]["last_new_frame_video_s"] == 2
+    wall_clock.advance(0.5)
+    state = client.get("/state").json()
+    assert state["feed"]["status"] == "frozen"
+    assert state["tables"][1]["occupancy"] == "unknown"
+    assert state["tables"][1]["reason"] == "feed_frozen"
+    wall_clock.advance(9.5)
+    state = client.get("/state").json()
+    assert state["feed"]["status"] == "worker_down"
+    assert state["tables"][1]["reason"] == "worker_down"
+
+    fixture_heartbeat(client, session, "cmd_end", 31, 4, "ended", speed=2)
+    wall_clock.advance(20)
+    state = client.get("/state").json()
+    assert state["feed"]["status"] == "ended"
+    assert state["tables"][1]["reason"] == "feed_ended"
+    events = client.get("/events", params={"session_id": session}).json()["events"]
+    assert [event["payload"]["status"] for event in events if event["type"] == "feed_status_changed"] == [
+        "paused", "playing", "frozen", "worker_down", "ended",
+    ]
+
+
+def test_table_becomes_stale_on_its_own_source_time_while_feed_plays(client):
+    session = start(client)
+    fixture_heartbeat(client, session, "cmd_initial_frame", 0, 0)
+    fixture_table(client, session, "cmd_initial_table", "tbl_02", 0)
+    fixture_heartbeat(client, session, "cmd_15_seconds", 400, 15)
+    assert client.get("/state").json()["tables"][1]["occupancy"] == "vacant"
+    fixture_heartbeat(client, session, "cmd_after_15_seconds", 402, 15.05)
+    stale = client.get("/state").json()
+    assert stale["feed"]["status"] == "playing"
+    assert stale["tables"][1]["occupancy"] == "unknown"
+    assert stale["tables"][1]["reason"] == "stale"
+    assert stale["tables"][1]["stale"] is True
+
+
+def test_shared_frame_crops_are_distinct_and_late_or_held_frames_cannot_refresh(client, tmp_path):
+    from floormind.fixtures import render_evidence
+
+    session = start(client)
+    venue = client.get("/venue").json()
+    root = tmp_path / "evidence"
+
+    def evidence(n, table, index, source_time, files=None):
+        identifier = f"evd_{n:016x}"
+        fields = {
+            "evidence_id": identifier, "table_id": table, "camera_id": "cam_oshxona_1",
+            "segment_id": "seg_1", "video_time_s": source_time, "frame_index": index,
+            "source_kind": "fixture_script",
+        }
+        files = files or render_evidence(root, "test", session, venue, fields)
+        post(client, session, f"cmd_evidence_{n}", "/evidence", **fields, files=files,
+             actor="fixture", provenance="simulation")
+        return identifier, files
+
+    second_crop, _ = evidence(1, "tbl_02", 100, 4)
+    first_crop, files = evidence(2, "tbl_01", 100, 4)
+    assert client.get(f"/evidence/{first_crop}/frame.jpg").content == client.get(
+        f"/evidence/{second_crop}/frame.jpg").content
+    assert client.get(f"/evidence/{first_crop}/crop.jpg").content != client.get(
+        f"/evidence/{second_crop}/crop.jpg").content
+    fixture_table(client, session, "cmd_table_02", "tbl_02", 4, evidence_id=second_crop)
+    fixture_table(client, session, "cmd_table_01", "tbl_01", 4, evidence_id=first_crop)
+    first_rev = client.get("/state").json()["tables"][0]["table_rev"]
+    held, _ = evidence(3, "tbl_01", 110, 5, files)
+    late, _ = evidence(4, "tbl_01", 90, 3)
+    for command, identifier, video_time in (("cmd_held", held, 5), ("cmd_late", late, 3)):
+        result = fixture_table(client, session, command, "tbl_01", video_time,
+                               evidence_id=identifier)
+        assert result["result"] == "ignored"
+    table = client.get("/state").json()["tables"][0]
+    assert (table["last_reliable_video_s"], table["table_rev"], table["evidence_id"]) == (4, first_rev, first_crop)
+    later, _ = evidence(5, "tbl_01", 120, 6)
+    fixture_table(client, session, "cmd_later", "tbl_01", 6, evidence_id=later)
+    table = client.get("/state").json()["tables"][0]
+    assert (table["last_reliable_video_s"], table["table_rev"], table["evidence_id"]) == (6, first_rev, later)
+
+
+def test_retries_return_the_original_response_and_replay_switch_resets_runtime(client):
+    old_session = start(client)
+    input_party = {"size": 2, "status": "waiting", "source": "host"}
+    original = post(client, old_session, "cmd_party", "/host/parties", **input_party)
+    post(client, old_session, "cmd_release", "/dispatch/hold", hold=False, reason="Release")
+    assert post(client, old_session, "cmd_party", "/host/parties", **input_party) == original
+    assert len(client.get("/state").json()["waiting_parties"]) == 1
+
+    replay = start(client, "cmd_first_replay", mode="replay", replay_id="oshxona_202812")
+    replay_snapshot = client.get("/state").json()
+    assert replay_snapshot["replay_id"] == "oshxona_202812"
+    assert replay_snapshot["waiting_parties"] == []
+    assert replay_snapshot["stamps"]["demand_rev"] == 0
+    assert replay_snapshot["video_time_s"] == 0
+    rejected = client.post("/observations", json={
+        "session_id": replay, "command_id": "cmd_simulated_in_replay", "kind": "table_observation",
+        "actor": "fixture", "provenance": "simulation",
+    })
+    assert rejected.status_code == 422
+    assert rejected.json()["reasons"] == ["simulation_not_allowed"]
+    second = start(client, "cmd_second_replay", mode="replay", replay_id="oshxona_202702")
+    assert second not in (replay, old_session)
+    assert client.get("/state").json()["replay_id"] == "oshxona_202702"
+    assert start(client, "cmd_first_replay", mode="replay", replay_id="oshxona_202812") == replay
+    assert client.get("/state").json()["session_id"] == second
+    for stale in (replay, old_session):
+        stale_cursor = client.get("/events", params={"session_id": stale, "after": 1})
+        stale_write = client.post("/host/parties", json={
+            "session_id": stale, "command_id": "cmd_party", **input_party,
+        })
+        for response in (stale_cursor, stale_write):
+            assert response.status_code == 409
+            assert response.json()["current_session_id"] == second
+
+
+def test_older_view_cannot_repopulate_a_frozen_table(client, wall_clock):
+    session = start(client)
+    fixture_heartbeat(client, session, "cmd_started", 100, 5)
+    wall_clock.advance(5)
+    assert client.get("/state").json()["feed"]["status"] == "frozen"
+    report = fixture_table(client, session, "cmd_delayed", "tbl_02", 4, frame_index=90)
+    assert report["result"] == "ignored"
+    assert client.get("/state").json()["tables"][1]["occupancy"] == "unknown"
