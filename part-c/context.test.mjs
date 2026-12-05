@@ -4,15 +4,16 @@ import { StateClient } from './client.mjs';
 import { contextualOperations } from './context.mjs';
 import { contextWorld } from './fixture/context-world.mjs';
 import { createFixture } from './fixture/service.mjs';
+import { createModel } from './openai-decisions.mjs';
 import { scriptedModel } from './runtime.mjs';
 import { createPartCWorker } from './operations.mjs';
 import { OperationsWorker } from './worker.mjs';
 
-async function setup({alternativeReady = false, choose, onRanked} = {}) {
+async function setup({alternativeReady = false, choose, onRanked, model: suppliedModel} = {}) {
   const fixture = createFixture();
   const client = new StateClient('http://fixture.local', {fetchImpl: fixture.fetch});
   const scenario = await contextWorld(client, {alternativeReady});
-  const model = scriptedModel(choose ?? (({facts, options}) => {
+  const model = suppliedModel ?? scriptedModel(choose ?? (({facts, options}) => {
     const party = facts.waiting_parties[0];
     const readyAlternative = party && facts.tables.some(table =>
       table.evidence_current && table.occupancy === 'vacant' && table.readiness === 'ready' && table.capacity >= party.size);
@@ -318,4 +319,27 @@ test('malformed ranking output stays auditable without serializing adapter diagn
   assert.equal(invalid.status, 'invalid');
   assert.equal(invalid.model_output.raw_choice, null);
   assert.ok(!JSON.stringify(invalid).includes('private diagnostic'));
+});
+
+test('the Decisions adapter audits an invalid ranking without replacing the stale order', async () => {
+  const model = createModel({env: {OPENAI_API_KEY: 'fixture-key'}, fetchImpl: async (_url, {body}) => {
+    const request = JSON.parse(body);
+    const hasDemand = request.input[0].content[0].data.waiting_party_sizes.length > 0;
+    const choice = hasDemand ? 'order:cnd_2,cnd_2' : request.questions[0].choices[0].value;
+    return Response.json({answers: [{type: 'choice', name: 'ranking_order', choice}]});
+  }});
+  const {bothPending, scenario, run} = await setup({model});
+  const before = await bothPending();
+  assert.equal(before.ranking.status, 'current');
+  assert.equal(before.decisions.at(-1).model_output.raw_response.source, 'openai_decisions');
+
+  await scenario.addDemand();
+  const state = await run();
+  assert.equal(state.ranking.status, 'stale');
+  assert.equal(state.ranking.decision_id, before.ranking.decision_id);
+  assert.equal(state.tasks.length, 0);
+  const invalid = state.decisions.at(-1);
+  assert.equal(invalid.status, 'invalid');
+  assert.equal(invalid.model_output.raw_choice, 'order:cnd_2,cnd_2');
+  assert.deepEqual(invalid.model_output.raw_response, {choice: 'order:cnd_2,cnd_2', source: 'openai_decisions'});
 });

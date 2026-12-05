@@ -1,5 +1,21 @@
 const endpoint = 'https://api.openai.com/v1/decisions';
 const supportedModel = 'gpt-6-luna';
+const choiceToken = /^(?:[a-z]+(?:_[a-z]+)*|order:cnd_[a-z0-9_]+(?:,cnd_[a-z0-9_]+)*)$/;
+
+function rankingChoices(options, {candidates = [], tables = []}) {
+  const descriptions = new Map(candidates.map(candidate => {
+    const table = tables.find(item => item.table_id === candidate.table_id);
+    const seats = table ? `, ${table.capacity} seats` : '';
+    const work = candidate.task_type === 'clear_table' ? 'clearing' : 'pending work';
+    return [candidate.candidate_id, `${work} at ${candidate.table_id} (${candidate.candidate_id}${seats})`];
+  }));
+  return options.map(value => {
+    if (value === 'abstain') return {value, description: 'Do not publish a ranking when the supplied facts cannot support an order.'};
+    const order = value.slice('order:'.length).split(',');
+    const work = order.map(id => descriptions.get(id) ?? id).join(', then ');
+    return {value, description: `Prioritize ${work}.`};
+  });
+}
 
 function decisionRequest(kind, options, facts) {
   if (kind === 'timed_check') {
@@ -7,12 +23,12 @@ function decisionRequest(kind, options, facts) {
     const seatedRemaining = cue?.detections?.seated_remaining ?? cue?.detections?.seated_count;
     return {
       name: 'next_action',
-      instructions: 'Request a neutral readiness check only when the facts support a complete departure. Wait when the evidence is uncertain or the table is already ready.',
+      instructions: 'Request a neutral readiness check only when the usable cue supports all guests having left. Confidence measures how strongly the cue supports departure. Zero seated guests can also mean a brief absence. Wait when confidence makes departure uncertain, guests may return, or the table is already ready.',
       choices: options.map(value => ({
         value,
         description: value === 'check_readiness'
-          ? 'Ask an eligible server to check readiness after a supported departure.'
-          : 'Make no request while the current facts do not support a readiness check.',
+          ? 'Ask an eligible server to check readiness when the cue provides strong evidence of a complete departure.'
+          : 'Make no request if complete departure is uncertain, even when zero guests are seated, or the table is already ready.',
       })),
       data: {
         cue: {
@@ -28,11 +44,8 @@ function decisionRequest(kind, options, facts) {
   if (kind !== 'ranking') throw new TypeError('Unsupported Part C decision kind.');
   return {
     name: 'ranking_order',
-    instructions: 'Rank all pending candidates. Prioritize clearing a suitable table when a waiting party cannot use any ready alternative. Otherwise prefer older pending work. Choose abstain if the facts do not support a ranking.',
-    choices: options.map(value => ({
-      value,
-      description: value === 'abstain' ? 'Do not publish a ranking.' : `Evaluate this order from highest to lowest priority: ${value.slice('order:'.length)}.`,
-    })),
+    instructions: 'Select an order for all pending work. A ready alternative must be vacant, ready, supported by current evidence, and large enough for the waiting party. If the party has no such alternative, prioritize clearing a table that seats it. If nobody is waiting or there is a suitable ready alternative, prefer older pending work (lower created_video_s). Abstain if the facts cannot support an order.',
+    choices: rankingChoices(options, facts),
     data: {
       candidates: (facts.candidates ?? []).map(({candidate_id, table_id, task_type, created_video_s}) =>
         ({candidate_id, table_id, task_type, created_video_s})),
@@ -56,8 +69,13 @@ function reasonFor(kind, choice, data) {
     : 'The departure cue supports a neutral table readiness check.';
 }
 
-function invalidOutput() {
-  return Object.assign(new Error('OpenAI Decisions returned an invalid named choice.'), {code: 'invalid_output'});
+function invalidOutput(choice, apiKey) {
+  const error = Object.assign(new Error('OpenAI Decisions returned an invalid named choice.'), {code: 'invalid_output'});
+  if (typeof choice === 'string' && choice.length <= 128 && choiceToken.test(choice) &&
+      !choice.startsWith('sk_') && !choice.includes(apiKey)) {
+    error.rawResponse = {choice};
+  }
+  return error;
 }
 
 export function createModel({model = supportedModel, env = process.env, fetchImpl = fetch} = {}) {
@@ -100,9 +118,10 @@ export function createModel({model = supportedModel, env = process.env, fetchImp
       if (item?.name === name && item.type === 'refusal') {
         return {refusal: 'OpenAI Decisions declined to answer the question.'};
       }
-      if (item?.name !== name || item.type !== 'choice' || !options.includes(item.choice)) {
+      if (item?.name !== name || item.type !== 'choice') {
         throw invalidOutput();
       }
+      if (!options.includes(item.choice)) throw invalidOutput(item.choice, apiKey);
       return {choice: item.choice, reason: reasonFor(kind, item.choice, data)};
     },
   };

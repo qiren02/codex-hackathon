@@ -28,6 +28,6 @@ export function auditModelResponse(response, source) {
   return {
     ...(typeof response.choice === 'string' ? {choice: response.choice.slice(0, 512)} : {}),
     ...(typeof response.refusal === 'string' ? {refusal: response.refusal.slice(0, 512)} : {}),
-    ...(source === 'scripted_fixture' ? {source} : {}),
+    ...(source === 'scripted_fixture' || source === 'openai_decisions' ? {source} : {}),
   };
 }

@@ -26,6 +26,9 @@ test('timed readiness sends one named choice with structured facts and the calle
     assert.equal(body.model, 'gpt-6-luna');
     assert.deepEqual(body.questions[0].choices.map(option => option.value), timed.options);
     assert.equal(body.questions[0].name, 'next_action');
+    assert.match(body.questions[0].instructions, /brief absence/);
+    assert.match(body.questions[0].choices[1].description, /even when zero guests are seated/);
+    assert.equal(body.input[0].content[0].data.cue.confidence, 0.92);
     assert.equal(body.input[0].content[0].data.cue.seated_remaining, 0);
     assert.doesNotMatch(request.body, /private_note|private\.jpg|fixture-key/);
     return answer('next_action', 'check_readiness');
@@ -40,12 +43,21 @@ test('ranking preserves the supplied orders and abstention without sending staff
   const model = createModel({env, fetchImpl: async (_url, {body}) => {
     const request = JSON.parse(body);
     assert.deepEqual(request.questions[0].choices.map(option => option.value), options);
+    assert.match(request.questions[0].choices[0].description, /clearing at tbl_01 .*2 seats.* then clearing at tbl_02 .*4 seats/);
+    assert.match(request.questions[0].choices[1].description, /clearing at tbl_02 .*4 seats.* then clearing at tbl_01 .*2 seats/);
     assert.equal(request.input[0].content[0].data.eligible_server_count, 1);
     assert.doesNotMatch(body, /Private Staff Name/);
     return answer('ranking_order', 'abstain');
   }});
   assert.equal((await model.choose({
-    kind: 'ranking', options, facts: {staff: [{name: 'Private Staff Name', role: 'server', eligible_for_new_task: true}]},
+    kind: 'ranking', options, facts: {
+      candidates: [
+        {candidate_id: 'cnd_1', table_id: 'tbl_01', task_type: 'clear_table'},
+        {candidate_id: 'cnd_2', table_id: 'tbl_02', task_type: 'clear_table'},
+      ],
+      tables: [{table_id: 'tbl_01', capacity: 2}, {table_id: 'tbl_02', capacity: 4}],
+      staff: [{name: 'Private Staff Name', role: 'server', eligible_for_new_task: true}],
+    },
   })).choice, 'abstain');
 });
 
@@ -57,14 +69,21 @@ test('a typed provider refusal maps to the worker refusal format', async () => {
 });
 
 test('wrong or missing named answers and malformed JSON are invalid output', async t => {
-  for (const [label, respond] of [
-    ['unexpected choice', () => answer('next_action', 'clear_table')],
-    ['wrong answer name', () => answer('other', 'check_readiness')],
-    ['malformed JSON', () => new Response('not JSON')],
+  for (const [label, respond, rawResponse] of [
+    ['unexpected choice', () => answer('next_action', 'clear_table'), {choice: 'clear_table'}],
+    ['wrong answer name', () => answer('other', 'check_readiness'), undefined],
+    ['malformed JSON', () => new Response('not JSON'), undefined],
+    ['free text', () => answer('next_action', 'Private note about a guest'), undefined],
+    ['oversized token', () => answer('next_action', 'a'.repeat(129)), undefined],
+    ['credential', () => answer('next_action', env.OPENAI_API_KEY), undefined],
   ]) {
     await t.test(label, async () => {
       const model = createModel({env, fetchImpl: async () => respond()});
-      await assert.rejects(model.choose(timed), {code: 'invalid_output'});
+      await assert.rejects(model.choose(timed), error => {
+        assert.equal(error.code, 'invalid_output');
+        assert.deepEqual(error.rawResponse, rawResponse);
+        return true;
+      });
     });
   }
 });
