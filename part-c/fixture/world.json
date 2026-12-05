@@ -6,6 +6,8 @@
     "table_id": "tbl_01",
     "start": {"time": 0, "occupancy": "occupied", "readiness": "unknown"},
     "cue": {"time": 5, "visibility": "usable", "confidence": 0.92},
+    "brief_absence": {"confidence": 0.65},
+    "blocked_view": {"visibility": "blocked", "confidence": 0.3},
     "ready": {"time": 8, "occupancy": "vacant", "readiness": "ready"}
   },
   "context": {
