@@ -12,6 +12,7 @@
     "frame_height": 720,
     "footage_kind": "real",
     "readiness_mode": "off",
+    "obstruction_fraction": 0.50,
     "ignore_polygons": [
       [[0, 0], [1271, 0], [1271, 4], [0, 4]],
       [[0, 42], [367, 42], [367, 75], [0, 75]],
