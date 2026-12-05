@@ -29,7 +29,7 @@ FLOORMIND_APPROVED_MODEL_ADAPTER=/absolute/path/to/team-approved-model.mjs \
 node part-c/run.mjs
 ```
 
-Set the adapter path to a local module exporting `createModel({model})`. It returns a model with `choose(input)`, returning `{choice, reason}` or `{refusal}`. The requested model is `gpt-6-luna`. The worker supplies the allowed choices and evaluated facts. The timed input includes an abort signal, absolute expiry and whitelisted evidence metadata. An approved adapter may use those references to fetch only a permitted bounded crop through the state service. Keep raw footage, API keys and filesystem paths out of inference inputs, logs and source control.
+Set the adapter path to a local module exporting `createModel({model})`. It returns a model with `choose(input)`, returning `{choice, reason}` or `{refusal}`. The requested model is `gpt-6-luna`. The worker supplies the allowed choices and evaluated facts. The timed input includes an abort signal, absolute expiry and whitelisted evidence metadata. An approved adapter may use those references to fetch only a permitted bounded crop through the state service. Keep raw footage, API keys and filesystem paths out of inference inputs, logs and source control. Run a single worker for the Part A service. A restart replays its session history and uses persisted decisions and stable command IDs to reconcile writes.
 
 Run the approved adapter against the labeled fixture input separately:
 
