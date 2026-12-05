@@ -250,14 +250,16 @@ export async function readShared<T>(path: string, signal?: AbortSignal): Promise
 }
 
 export type CommandResult =
-  | { status: 'accepted'; revision?: number }
+  | { status: 'accepted'; revision?: number; sessionId?: string }
   | { status: 'rejected'; reason: string }
   | { status: 'unconfirmed'; reason: string }
 
 export const newCommandId = () => `cmd_${crypto.randomUUID()}`
 
-export const resetDemoReplay = (sessionId: string) =>
-  sendSharedCommand('/demo/replay/reset', sessionId, {}, newCommandId(), 12000)
+export type DemoReplayAction = 'reset' | 'restart' | 'staff-drill'
+
+export const sendDemoReplayAction = (action: DemoReplayAction, sessionId: string, commandId: string) =>
+  sendSharedCommand(`/demo/replay/${action}`, sessionId, {}, commandId, 12000)
 
 // Staff action retries are scoped to one task and lifecycle action.
 const unconfirmedStaffIds = new Map<string, string>()
@@ -276,7 +278,10 @@ async function sendSharedCommand(path: string, sessionId: string, body: Record<s
     const result = await response.json()
     if (response.status >= 500) return { status: 'unconfirmed', reason: 'Server response failed. Refresh state before retrying.' }
     if (staffKey) unconfirmedStaffIds.delete(staffKey)
-    if (response.ok) return { status: 'accepted', revision: result.revision }
+    if (response.ok) return {
+      status: 'accepted', revision: result.revision,
+      ...(typeof result.session_id === 'string' ? { sessionId: result.session_id } : {}),
+    }
     return { status: 'rejected', reason: result.reasons?.join(', ') || result.error || `HTTP ${response.status}` }
   } catch {
     return { status: 'unconfirmed', reason: 'Connection lost. Refresh state before retrying.' }

@@ -4,8 +4,8 @@ import { Canvas } from '@react-three/fiber'
 import { Html, OrbitControls } from '@react-three/drei'
 import { fixtureSnapshot } from './fixture'
 import { apiBase, checkInParty, newCommandId, projectSnapshot, readEvidence, readSessionLabel, readShared, readSnapshot,
-  releaseDispatch, resetDemoReplay, sendStaffAction, setStaffAvailability } from './adapter'
-import type { CommandResult, Evidence, VenueLayout } from './adapter'
+  releaseDispatch, sendDemoReplayAction, sendStaffAction, setStaffAvailability } from './adapter'
+import type { CommandResult, DemoReplayAction, Evidence, VenueLayout } from './adapter'
 import { initialView, updateView } from './state'
 import { FloorSurface, TableFurniture } from './Furniture'
 import { StaffPanel } from './StaffPanel'
@@ -30,6 +30,29 @@ type OperatorAttempt = {
   retryAfterPoll?: number
   needsRefresh?: boolean
   result: CommandResult | { status: 'pending' }
+}
+
+type DemoReplayOptions = {
+  reset_enabled: boolean
+  restart_enabled?: boolean
+  staff_drill_enabled?: boolean
+  staff_drill_active?: boolean
+}
+
+type DemoReplayAttempt = {
+  action: DemoReplayAction
+  sourceSession: string
+  commandId: string
+  result: CommandResult | { status: 'pending' }
+}
+
+function syncReplayVideo(video: HTMLVideoElement, clock: ReplayClock, replayEnd: number, running: boolean) {
+  if (clock.mediaTime == null || video.readyState < 1) return
+  const nextTime = Math.min(clock.mediaTime, replayEnd, video.duration)
+  if (Number.isFinite(nextTime) && Math.abs(video.currentTime - nextTime) > (running ? 0.55 : 0.03)) {
+    video.currentTime = nextTime
+  }
+  video.playbackRate = Math.max(0.0625, Math.min(16, clock.mediaRate))
 }
 
 function FloorCamera({ version, target, overview }: {
@@ -64,9 +87,8 @@ function App() {
   const [feedPlaying, setFeedPlaying] = useState(false)
   const [sampleTime, setSampleTime] = useState(0)
   const [mediaError, setMediaError] = useState('')
-  const [replayResetEnabled, setReplayResetEnabled] = useState(false)
-  const [resetSession, setResetSession] = useState<string | null>(null)
-  const [resetError, setResetError] = useState('')
+  const [demoOptions, setDemoOptions] = useState<{ sessionId: string; options: DemoReplayOptions } | null>(null)
+  const [demoAttempt, setDemoAttempt] = useState<DemoReplayAttempt | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const [labelLayer, setLabelLayer] = useState<HTMLDivElement | null>(null)
   const [view, dispatch] = useReducer(updateView, {
@@ -139,17 +161,33 @@ function App() {
   }, [])
   const snapshot = view.snapshot!
   const isReplay = snapshot.raw?.mode === 'replay'
-  const resettingReplay = resetSession === snapshot.sessionId
+  const isRealReplay = isReplay && snapshot.raw?.footage_kind === 'real'
+  const options = demoOptions?.sessionId === snapshot.sessionId ? demoOptions.options : null
+  const currentDemoAttempt = demoAttempt?.sourceSession === snapshot.sessionId ? demoAttempt : null
+  const demoBusy = currentDemoAttempt?.result.status === 'pending' || currentDemoAttempt?.result.status === 'accepted'
+  const activeDemoAction = demoAttempt?.result.status === 'accepted' && demoAttempt.result.sessionId === snapshot.sessionId
+    ? demoAttempt.action : null
+  const isStaffDrill = !isReplay && (options?.staff_drill_active === true || activeDemoAction === 'staff-drill')
   useEffect(() => {
-    if (!apiBase) return
+    const sessionId = snapshot.raw?.session_id
+    if (!sessionId) return
     const controller = new AbortController()
-    if (isReplay) {
-      void readShared<{ reset_enabled: boolean }>('/demo/replay', controller.signal)
-        .then(result => { if (!controller.signal.aborted) setReplayResetEnabled(result.reset_enabled) })
-        .catch(() => { if (!controller.signal.aborted) setReplayResetEnabled(false) })
-    }
+    void readShared<DemoReplayOptions>('/demo/replay', controller.signal)
+      .then(options => { if (!controller.signal.aborted) setDemoOptions({ sessionId, options }) })
+      .catch(() => {})
     return () => controller.abort()
-  }, [isReplay, snapshot.sessionId])
+  }, [snapshot.raw?.session_id])
+  useEffect(() => {
+    if (isStaffDrill) {
+      setFeedPlaying(false)
+      setTab('Twin')
+      setStaffVisible(true)
+    }
+    if (isReplay && activeDemoAction) {
+      setFeedPlaying(true)
+      if (activeDemoAction === 'restart') setStaffVisible(false)
+    }
+  }, [activeDemoAction, isReplay, isStaffDrill])
   const xyneseReplay = isReplay && snapshot.raw?.venue_id === 'venue_xynese'
   const cameraOverview = xyneseReplay ? xyneseReplayCamera : overviewCamera
   const tables = replayLayout(snapshot.tables ?? [], snapshot.raw?.venue_id, isReplay)
@@ -177,36 +215,39 @@ function App() {
   const activeLabel = sessionLabel?.session === labeledSession ? sessionLabel?.label : undefined
   const sourceLabel = isReplay
     ? `Replay session · ${activeLabel ?? 'provenance unavailable'}`
-    : apiBase && !snapshot.raw ? 'Waiting for shared state' : 'Simulated fixture'
+    : isStaffDrill ? 'Simulated staff drill' : apiBase && !snapshot.raw ? 'Waiting for shared state' : 'Simulated fixture'
   const fixtureLabel = !isReplay && activeLabel ? `Fixture session · ${activeLabel}` : null
   const clock = replayClock?.sessionId === snapshot.sessionId ? replayClock : null
   const sourceClip = isReplay
     ? footage.find(item => item.replayId === clock?.replayId && clock.status !== 'unavailable')
-    : footage[clip]
+    : isStaffDrill ? undefined : footage[clip]
+  useLayoutEffect(() => { setMediaError('') }, [snapshot.sessionId, sourceClip])
   const mediaTime = clock?.mediaTime ?? 0
   // Leave enough room for the browser to pause before the first excluded frame.
   const replayEnd = clock?.cutoff != null ? Math.max(0, clock.cutoff - Math.max(0.1, clock.mediaRate * 0.075)) : Infinity
-  const mediaRunning = !resettingReplay && feedPlaying && (!isReplay ||
-    (!connectionError && clock?.status === 'playing' && clock.mediaTime !== null && mediaTime < replayEnd))
+  const replayFinished = clock?.status === 'ended'
+  const replayCanRestart = isRealReplay && replayFinished && options?.restart_enabled === true
+  const replayCanPlay = !connectionError && clock?.status === 'playing' && clock.mediaTime !== null && mediaTime < replayEnd
+  const mediaRunning = !demoBusy && feedPlaying && (!isReplay || replayCanPlay)
+  function playVideo(video: HTMLVideoElement) {
+    video.muted = true
+    void video.play().catch(error => {
+      if (videoRef.current === video && error.name !== 'AbortError') setMediaError('The browser could not play this clip.')
+    })
+  }
   useEffect(() => {
     const video = videoRef.current
     if (!video || !sourceClip) return
 
     function sync() {
       if (!video) return
-      if (isReplay && feedPlaying && !connectionError && clock?.mediaTime != null && video.readyState >= 1) {
-        const nextTime = Math.min(clock.mediaTime, replayEnd, video.duration)
-        if (Number.isFinite(nextTime) && Math.abs(video.currentTime - nextTime) > (mediaRunning ? 0.55 : 0.03)) {
-          video.currentTime = nextTime
-        }
-        video.playbackRate = Math.max(0.0625, Math.min(16, clock.mediaRate))
+      if (isReplay && feedPlaying && !connectionError && clock) {
+        syncReplayVideo(video, clock, replayEnd, mediaRunning)
       } else if (!isReplay) {
         video.playbackRate = 1
       }
       if (mediaRunning && video.paused && !video.ended && video.currentTime < replayEnd) {
-        void video.play().catch(error => {
-          if (error.name !== 'AbortError') setMediaError('The browser could not play this clip.')
-        })
+        playVideo(video)
       } else if (!mediaRunning && !video.paused) {
         video.pause()
       }
@@ -236,33 +277,58 @@ function App() {
     }
   }, [mediaRunning, replayEnd, sourceClip, snapshot.sessionId])
   const toggleFeed = () => {
-    setMediaError('')
-    if (!isReplay && videoRef.current?.ended) videoRef.current.currentTime = 0
-    setFeedPlaying(playing => !playing)
-  }
-  const resetReplay = async () => {
-    if (resettingReplay || !window.confirm('Clear the demo database and restart this clip from the beginning?')) return
-    setResetSession(snapshot.sessionId)
-    setResetError('')
-    setMediaError('')
-    const result = await resetDemoReplay(snapshot.sessionId)
-    if (result.status === 'accepted') {
-      setFeedPlaying(true)
-    } else {
-      setResetSession(null)
-      setResetError(result.status === 'rejected' ? result.reason : 'Reset could not be confirmed. Check the replay before retrying.')
+    if (isReplay && replayFinished) {
+      if (replayCanRestart) void runDemoAction('restart')
+      return
     }
+    setMediaError('')
+    const video = videoRef.current
+    if (!video) return
+    if (feedPlaying) {
+      video.pause()
+    } else if (!isReplay || (clock && replayCanPlay)) {
+      if (isReplay && clock) syncReplayVideo(video, clock, replayEnd, true)
+      if (!isReplay && video.ended) video.currentTime = 0
+      playVideo(video)
+    }
+    setFeedPlaying(!feedPlaying)
   }
+  const runDemoAction = async (action: DemoReplayAction) => {
+    const sourceSession = snapshot.sessionId
+    const key = `${sourceSession}:demo-replay`
+    if (demoBusy || connectionError || inFlight.current.has(key)) return
+    if (action === 'reset' && !window.confirm('Clear the demo database and restart this clip from the beginning?')) return
+    const commandId = currentDemoAttempt?.action === action && currentDemoAttempt.result.status === 'unconfirmed'
+      ? currentDemoAttempt.commandId : newCommandId()
+    inFlight.current.add(key)
+    setDemoAttempt({ action, sourceSession, commandId, result: { status: 'pending' } })
+    setMediaError('')
+    const result = await sendDemoReplayAction(action, sourceSession, commandId)
+    inFlight.current.delete(key)
+    setDemoAttempt(previous => previous?.commandId === commandId ? { ...previous, result } : previous)
+  }
+  const playButtonActive = feedPlaying && !replayFinished
+  const demoError = currentDemoAttempt?.result.status === 'rejected' || currentDemoAttempt?.result.status === 'unconfirmed'
+    ? currentDemoAttempt.result.reason : ''
+  const demoDrillControl = isStaffDrill && options?.restart_enabled
+    ? <button type="button" disabled={demoBusy || !!connectionError}
+      onClick={() => void runDemoAction('restart')}>Return to CCTV</button>
+    : isRealReplay && replayFinished && options?.staff_drill_enabled
+      ? <button type="button" disabled={demoBusy || !!connectionError}
+        onClick={() => void runDemoAction('staff-drill')}>Start staff drill</button> : null
   const feedControl = (context: 'Twin' | 'Live Feed') => <>
-    <button type="button" onClick={toggleFeed} disabled={!sourceClip || resettingReplay}
-      aria-label={`${feedPlaying ? 'Pause' : 'Play'} ${context} feed`}>
-      {feedPlaying ? 'Pause feed' : 'Play feed'}
-    </button>
-    {isReplay && replayResetEnabled && <button type="button" onClick={() => void resetReplay()}
-      disabled={resettingReplay || !!connectionError}>{resettingReplay ? 'Resetting replay…' : 'Reset replay'}</button>}
-    {resetError && resetSession === null && <span role="status" className="feed-status">{resetError}</span>}
+    {!isStaffDrill && <button type="button" onClick={toggleFeed}
+      disabled={demoBusy || (replayFinished ? !replayCanRestart || !!connectionError : !sourceClip)}
+      aria-label={`${playButtonActive ? 'Pause' : 'Play'} ${context} feed`}>
+      {playButtonActive ? 'Pause feed' : 'Play feed'}
+    </button>}
+    {isReplay && options?.reset_enabled && <button type="button" onClick={() => void runDemoAction('reset')}
+      disabled={demoBusy || !!connectionError}>Reset replay</button>}
+    {demoBusy && <span role="status" className="feed-status">{currentDemoAttempt.action === 'staff-drill'
+      ? 'Opening staff drill…' : currentDemoAttempt.action === 'reset' ? 'Resetting replay…' : 'Restarting replay…'}</span>}
+    {demoError && <span role="status" className="feed-status">{demoError}</span>}
   </>
-  const feedStatus = mediaError || (isReplay
+  const feedStatus = isStaffDrill ? '' : mediaError || (isReplay
     ? connectionError ? 'Replay paused · shared state is stale'
       : !sourceClip ? 'Matching clip unavailable' : clock?.status !== 'playing' ? `Replay feed · ${clock?.status ?? 'unavailable'}`
       : clock.mediaTime == null ? 'Waiting for the first reported frame' : `Replay time ${mediaTime.toFixed(1)} s`
@@ -274,6 +340,10 @@ function App() {
   const agent = snapshot.raw?.agent
   const queueUnavailable = snapshot.ranking === null || snapshot.rankingStatus === 'unavailable'
   const rankingRefreshing = snapshot.rankingStatus === 'stale' || snapshot.rankingStatus === 'pending'
+  const queueEmpty = !connectionError && snapshot.ranking?.length === 0 &&
+    (!snapshot.rankingStatus || snapshot.rankingStatus === 'current')
+  const offerReplayReview = isRealReplay && !connectionError && !mediaError && sourceClip &&
+    !snapshot.ranking?.length && !snapshot.unranked?.length
   const openGuestLocations = new Set(snapshot.raw?.guest_requests?.filter(request => request.status === 'open').map(request => request.table_id))
   const sendStaffCommand = (action: StaffCommand) => sendStaffAction(action, snapshot.sessionId)
   function isOperatorLocked(action: string) {
@@ -347,27 +417,35 @@ function App() {
       </nav>
     </aside>
     <main>
-      <section hidden={tab !== 'Live Feed'} aria-label="Live Feed">
-        <h1>Live Feed</h1>
-        <p>{isReplay ? (connectionError ? 'Last received replay from the Twin session' : 'Replay matched to the Twin session') : 'Sample replay'}</p>
-        {!isReplay && <label>Clip <select value={clip} onChange={event => {
-          setFeedPlaying(false)
-          setMediaError('')
-          setSampleTime(0)
-          setClip(Number(event.target.value))
-        }}>
-          {footage.map((item, index) => <option key={item.replayId} value={index}>Sample {index + 1}</option>)}
-        </select></label>}
-        {feedControl('Live Feed')}
-        <span className="feed-status">{feedStatus}</span>
-        {sourceClip && <div className="replay-player"><video key={`${sourceClip.replayId}:${snapshot.sessionId}`} ref={videoRef}
-          src={clock?.cutoff == null ? sourceClip.url : `${sourceClip.url}#t=0,${clock.cutoff}`}
-          controls={!isReplay} controlsList="nofullscreen" disablePictureInPicture playsInline muted preload="metadata"
-          onPlay={() => { if (!isReplay) setFeedPlaying(true) }}
-          onPause={() => { if (!isReplay && videoRef.current?.readyState) setFeedPlaying(false) }}
-          onEnded={() => { if (!isReplay) setFeedPlaying(false) }}
-          onTimeUpdate={event => { if (!isReplay) setSampleTime(event.currentTarget.currentTime) }}
-          onError={() => setMediaError('This clip is unavailable.')} />
+      <section aria-label="Live Feed" aria-hidden={tab !== 'Live Feed'}>
+        <div hidden={tab !== 'Live Feed'}>
+          <h1>Live Feed</h1>
+          <p>{isReplay
+            ? sourceClip && !connectionError && !mediaError ? 'Replay matched to the Twin session'
+              : connectionError ? 'Shared replay state is stale' : 'Matching CCTV replay unavailable'
+            : isStaffDrill ? 'Simulated staff drill' : 'Sample replay'}</p>
+          {!isReplay && !isStaffDrill && <label>Clip <select value={clip} onChange={event => {
+            setFeedPlaying(false)
+            setMediaError('')
+            setSampleTime(0)
+            setClip(Number(event.target.value))
+          }}>
+            {footage.map((item, index) => <option key={item.replayId} value={index}>Sample {index + 1}</option>)}
+          </select></label>}
+          {feedControl('Live Feed')}
+          {demoDrillControl}
+          {feedStatus && <span className="feed-status">{feedStatus}</span>}
+        </div>
+        {/* The Twin reads this player's clock while its controls are on the other tab. */}
+        {sourceClip && <div className={`replay-player${tab === 'Live Feed' ? '' : ' offscreen'}`} inert={tab !== 'Live Feed'}>
+          <video key={`${sourceClip.replayId}:${snapshot.sessionId}`} ref={videoRef}
+            src={clock?.cutoff == null ? sourceClip.url : `${sourceClip.url}#t=0,${clock.cutoff}`}
+            controls={!isReplay && tab === 'Live Feed'} controlsList="nofullscreen" disablePictureInPicture playsInline muted preload="metadata"
+            onPlay={() => { if (!isReplay) setFeedPlaying(true) }}
+            onPause={() => { if (!isReplay && videoRef.current?.readyState) setFeedPlaying(false) }}
+            onEnded={() => { if (!isReplay) setFeedPlaying(false) }}
+            onTimeUpdate={event => { if (!isReplay) setSampleTime(event.currentTarget.currentTime) }}
+            onError={() => setMediaError('This clip is unavailable.')} />
           <span className="replay-camera-label" aria-hidden="true">XYNESE</span></div>}
       </section>
       {tab === 'Raw Data' && <>
@@ -380,6 +458,7 @@ function App() {
         <header className="heading"><div><h1>Shift floor</h1><p className="session-source">{sourceLabel}</p>
           {fixtureLabel && <p className="session-source">{fixtureLabel}</p>}{connectionError && <p role="status">{connectionError}</p>}</div>
           <div className="actions">
+            {demoDrillControl}
             <button aria-pressed={staffVisible} onClick={() => setStaffVisible(visible => !visible)}>Staff tasks</button>
             <button onClick={() => dispatch({ type: 'follow' })} disabled={!!connectionError} aria-pressed={view.mode === 'follow'}>Follow priority</button>
             <button className="primary" disabled={!!snapshot.waitingPartySize || !!(apiBase && !snapshot.raw) || isOperatorLocked('check-in') || !!connectionError} onClick={() => {
@@ -422,7 +501,7 @@ function App() {
                 <FloorCamera version={cameraVersion} target={target} overview={cameraOverview} />
                 <FloorSurface width={room.width} depth={room.depth} />
                 {xyneseReplay && sourceClip && <ReplayPeople replayId={sourceClip.replayId} videoRef={videoRef}
-                  visible={!resettingReplay && !connectionError && !mediaError && clock?.mediaTime != null
+                  visible={!demoBusy && !connectionError && !mediaError && clock?.mediaTime != null
                     && ['playing', 'paused', 'ended'].includes(clock.status)} />}
                 {entrance && <group position={[entrance.position.x - room.width / 2, 0, entrance.position.z - room.depth / 2]}>
                   <Html portal={{ current: labelLayer }} center position={[0, 2.4, 0]} zIndexRange={[1, 0]}>
@@ -462,7 +541,7 @@ function App() {
               <button className="home" onClick={home}>Home</button>
               <div className="twin-playback">
                 {feedControl('Twin')}
-                <span className="feed-status">{feedStatus}</span>
+                {feedStatus && <span className="feed-status">{feedStatus}</span>}
               </div>
               <span className="floor-note">{xyneseReplay && hasReplayPeople(sourceClip?.replayId)
                 ? 'Cyan dots show approximate CCTV movement' : 'Drag to rotate · Right-drag to pan · Scroll to zoom'}</span>
@@ -497,7 +576,12 @@ function App() {
             {snapshot.rankingStatus && snapshot.rankingStatus !== 'current' && !rankingRefreshing && <p>Ranking {snapshot.rankingStatus}</p>}
             {snapshot.decidedAt && <p>Decided {snapshot.decidedAt}{snapshot.evaluatedRevision == null ? '' : ` · Evaluated revision ${snapshot.evaluatedRevision}`}</p>}
             {queueUnavailable && <p>Queue unavailable</p>}
-            {!connectionError && snapshot.ranking?.length === 0 && (!snapshot.rankingStatus || snapshot.rankingStatus === 'current') && <p>No pending tasks</p>}
+            {queueEmpty && <p>No pending tasks</p>}
+            {offerReplayReview && <div className="operator-review">
+              <h3>Operator review</h3>
+              <p>Review the recorded CCTV in Live Feed.</p>
+              <button type="button" onClick={() => setTab('Live Feed')}>Inspect CCTV replay</button>
+            </div>}
             <ol>{snapshot.ranking?.map(work => <li key={work.id}>
               <button aria-pressed={view.workId === work.id}
                 onClick={() => dispatch({ type: 'select', entityId: work.entityId, workId: work.id })}>

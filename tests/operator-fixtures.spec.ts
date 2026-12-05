@@ -558,16 +558,32 @@ test('Twin and Live Feed share the matching corrected replay clock across tabs',
     }
   })
   await page.goto('/')
-  await page.getByRole('button', { name: 'Play Twin feed' }).click()
   const video = page.locator('video')
   await expect(video).toHaveAttribute('src', /VID_20261204_202812/)
+  await video.evaluate(player => {
+    const play = player.play.bind(player)
+    let handlingClick = false
+    document.addEventListener('click', () => { handlingClick = true }, true)
+    document.addEventListener('click', () => { handlingClick = false })
+    player.play = () => {
+      player.dataset.playedDuringClick ??= String(handlingClick && player.muted)
+      return play()
+    }
+  })
+  await page.getByRole('button', { name: 'Play Twin feed' }).click()
+  await expect(video).toHaveAttribute('data-played-during-click', 'true')
+  await expect(page.getByRole('region', { name: 'Live Feed', exact: true })).toHaveCount(0)
+  expect(await video.evaluate(player => player.getBoundingClientRect().width)).toBeGreaterThan(0)
+  await expect.poll(() => video.evaluate(player => player.paused)).toBe(false)
   await expect(page.getByRole('region', { name: 'Restaurant floor' }).getByText(/≈8 seats/).first()).toBeVisible()
-  await expect.poll(() => video.evaluate(player => player.currentTime)).toBeGreaterThanOrEqual(5)
+  await expect.poll(() => video.evaluate(player => player.currentTime)).toBeGreaterThan(5.1)
   await expect.poll(() => video.evaluate(player => player.playbackRate)).toBeCloseTo(1 / 1.4)
   await video.evaluate(player => { player.dataset.samePlayer = 'yes' })
   await page.getByRole('button', { name: 'Live Feed' }).click()
+  const liveFeed = page.getByRole('region', { name: 'Live Feed', exact: true })
   await expect(video).toBeVisible()
   await expect(video).toHaveAttribute('data-same-player', 'yes')
+  await expect(liveFeed.getByText('Replay matched to the Twin session')).toBeVisible()
 
   state = { ...state, feed: { ...state.feed!, last_new_frame_video_s: 14 } }
   await expect.poll(() => video.evaluate(player => player.currentTime)).toBeGreaterThanOrEqual(10)
@@ -575,18 +591,21 @@ test('Twin and Live Feed share the matching corrected replay clock across tabs',
   await expect.poll(() => video.evaluate(player => player.paused)).toBe(true)
   const pausedAt = await video.evaluate(player => player.currentTime)
   state = { ...state, feed: { ...state.feed!, last_new_frame_video_s: 21 } }
-  await expect(page.getByRole('region', { name: 'Live Feed', exact: true }).getByText('Replay time 15.0 s')).toBeVisible()
+  await expect(liveFeed.getByText('Replay time 15.0 s')).toBeVisible()
   expect(await video.evaluate(player => player.currentTime)).toBeCloseTo(pausedAt, 0)
 
+  await video.evaluate(player => player.dispatchEvent(new Event('error')))
+  await expect(liveFeed.getByText('This clip is unavailable.')).toBeVisible()
   state = { ...state, session_id: 'ses_replay_restart', revision: 1,
     feed: { ...state.feed!, last_new_frame_video_s: 0 } }
   await expect(video).not.toHaveAttribute('data-same-player', 'yes')
+  await expect(liveFeed.getByText('This clip is unavailable.')).not.toBeVisible()
   await expect.poll(() => video.evaluate(player => player.currentTime)).toBe(0)
   await page.getByRole('button', { name: 'Play Live Feed feed' }).click()
   await expect.poll(() => video.evaluate(player => player.paused)).toBe(false)
   stateUnavailable = true
-  await expect(page.getByRole('region', { name: 'Live Feed', exact: true })
-    .getByText('Replay paused · shared state is stale')).toBeVisible()
+  await expect(liveFeed.getByText('Replay paused · shared state is stale')).toBeVisible()
+  await expect(liveFeed.getByText('Replay matched to the Twin session')).not.toBeVisible()
   await expect.poll(() => video.evaluate(player => player.paused)).toBe(true)
 
   state = { ...state, feed: { ...state.feed!, last_new_frame_video_s: 33.76 } }
@@ -594,4 +613,98 @@ test('Twin and Live Feed share the matching corrected replay clock across tabs',
   await expect.poll(() => video.evaluate(player => player.currentTime)).toBeGreaterThan(24)
   await expect.poll(() => video.evaluate(player => player.paused)).toBe(true)
   expect(await video.evaluate(player => player.currentTime)).toBeLessThan(24.25)
+
+  state = { ...state, feed: { ...state.feed!, status: 'ended' } }
+  await expect(liveFeed.getByRole('button', { name: 'Play Live Feed feed' })).toBeDisabled()
+  await expect(liveFeed.getByRole('button', { name: 'Start staff drill' })).toHaveCount(0)
+
+  state = { ...state, session_id: 'ses_unmapped_replay', replay_id: 'unmapped' }
+  await expect(liveFeed.getByText('Matching CCTV replay unavailable')).toBeVisible()
+  await expect(liveFeed.getByText('Replay matched to the Twin session')).not.toBeVisible()
+  await expect(video).toHaveCount(0)
+})
+
+test('ended demo opens an explicitly labeled staff drill and restarts CCTV without resetting history', async ({ page }) => {
+  const camera = {
+    replays: [{ replay_id: 'xynese_202812', time_scale: 1.4, usable_until_s: 24.25 }],
+  }
+  const ended: Snapshot = {
+    ...r1, ranking: { ...f1.ranking!, items: [] }, replay_id: 'xynese_202812',
+    feed: { status: 'ended', last_new_frame_video_s: 33.76, playback_speed: 1 },
+  }
+  const restarted: Snapshot = {
+    ...ended, session_id: 'ses_restart', revision: 1,
+    feed: { status: 'playing', last_new_frame_video_s: 0, playback_speed: 1 },
+  }
+  const staffDrill: Snapshot = {
+    ...f1, staff: f1.staff.filter(member => member.staff_id === 'stf_aisha'),
+    tasks: f1.tasks.map(task => ({ ...task, task_type: 'readiness_check', status: 'assigned' })),
+  }
+  let state: Snapshot = { ...ended, revision: ended.revision - 1, ranking: null }
+  let drillEnabled = false
+  const posts: { path: string; body: Record<string, unknown> }[] = []
+  await page.route('**/contract-api/**', route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname.replace('/contract-api', '')
+    if (req.method() === 'POST') {
+      posts.push({ path, body: req.postDataJSON() })
+      if (path === '/demo/replay/staff-drill') {
+        drillEnabled = true
+        state = staffDrill
+      } else if (path === '/demo/replay/restart') {
+        drillEnabled = false
+        state = { ...restarted, session_id: `ses_restart_${posts.length}` }
+      } else {
+        return route.fulfill({ status: 404, json: {} })
+      }
+      return route.fulfill({ status: 201, json: { session_id: state.session_id, revision: state.revision } })
+    }
+    switch (path) {
+      case '/state': return route.fulfill({ json: state })
+      case '/venue': return route.fulfill({ json: { ...venue, camera } })
+      case '/events': return route.fulfill({ json: { session_id: state.session_id, events: [
+        { type: 'session_started', payload: { label: drillEnabled ? 'Staff drill · simulated T2 departure and readiness' : 'Recorded Xynese CCTV' } },
+      ] } })
+      case '/demo/replay': return route.fulfill({ json: {
+        reset_enabled: true, restart_enabled: true, staff_drill_enabled: true, staff_drill_active: drillEnabled,
+      } })
+      default: return route.fulfill({ status: 404, json: {} })
+    }
+  })
+  await page.goto('/')
+  const ranked = page.getByRole('region', { name: 'Ranked work' })
+  await expect(ranked.getByText('Queue unavailable')).toBeVisible()
+  await expect(ranked.getByText('Operator review', { exact: true })).toBeVisible()
+  state = ended
+  await expect(ranked.getByText('No pending tasks')).toBeVisible()
+  await ranked.getByRole('button', { name: 'Inspect CCTV replay' }).click()
+  await expect(page.getByRole('region', { name: 'Live Feed', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Twin', exact: true }).click()
+  await expect(page.getByText('Replay session · Recorded Xynese CCTV')).toBeVisible()
+  const confirmation = page.waitForEvent('dialog')
+  const resetClick = page.getByRole('button', { name: 'Reset replay' }).click()
+  const resetDialog = await confirmation
+  expect(resetDialog.message()).toContain('Clear the demo database')
+  await resetDialog.dismiss()
+  await resetClick
+  expect(posts).toHaveLength(0)
+  await page.getByRole('button', { name: 'Start staff drill' }).click()
+  await expect(page.getByText('Fixture session · Staff drill · simulated T2 departure and readiness')).toBeVisible()
+  const staff = page.getByRole('region', { name: 'Staff work' })
+  await expect(staff.getByRole('heading', { name: 'Check readiness · T2' })).toBeVisible()
+  await expect(ranked).not.toBeVisible()
+  await page.getByRole('button', { name: 'Return to CCTV' }).click()
+  await expect(page.getByText('Replay session · Recorded Xynese CCTV')).toBeVisible()
+  await expect(staff).not.toBeVisible()
+  await expect.poll(() => page.locator('video').evaluate(player => player.paused)).toBe(false)
+
+  const returnedSession = state.session_id
+  state = { ...ended, session_id: returnedSession }
+  await page.getByRole('button', { name: 'Play Twin feed' }).click()
+  await expect.poll(() => posts.length).toBe(3)
+  expect(posts).toEqual([
+    { path: '/demo/replay/staff-drill', body: { session_id: ended.session_id, command_id: expect.stringMatching(/^cmd_/) } },
+    { path: '/demo/replay/restart', body: { session_id: staffDrill.session_id, command_id: expect.stringMatching(/^cmd_/) } },
+    { path: '/demo/replay/restart', body: { session_id: returnedSession, command_id: expect.stringMatching(/^cmd_/) } },
+  ])
 })

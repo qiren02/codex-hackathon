@@ -317,7 +317,7 @@ def camera_mask(camera):
 
 
 def run_replay(client, venue, replay, frames, read_tables, evidence_root, settings,
-               *, session_id=None, monotonic=time.monotonic, sleep=time.sleep,
+               *, session_id=None, on_attached=None, monotonic=time.monotonic, sleep=time.sleep,
                clock=lambda: datetime.now(timezone.utc)):
     """Consume one sequential stream at corrected source speed in a fresh session."""
     frames = iter(frames)
@@ -339,6 +339,8 @@ def run_replay(client, venue, replay, frames, read_tables, evidence_root, settin
         if (state["session_id"], state["venue_id"], state["replay_id"]) != (
                 session_id, venue["venue_id"], replay["replay_id"]):
             raise ValueError("Replay session is no longer active")
+        if on_attached:
+            on_attached()
     worker = PerceptionWorker(client, session_id, venue, replay["segment_id"], evidence_root, settings)
     scale = replay["time_scale"]
     speed = settings.playback_speed
@@ -431,6 +433,7 @@ def main():
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--session-id", help=argparse.SUPPRESS)
     parser.add_argument("--ready-fd", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--demo-control-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--clip-root", type=Path, default=ROOT, help="Root for paths in the venue layout")
     parser.add_argument("--evidence-root", type=Path,
                         default=os.environ.get("FLOORMIND_EVIDENCE_ROOT", ROOT / ".floormind" / "evidence"))
@@ -457,7 +460,11 @@ def main():
         parser.exit(1, f"Install the replay dependencies from requirements-vision.txt: {error}\n")
 
     try:
-        with httpx.Client(base_url=args.base_url) as client:
+        token = os.environ.get("FLOORMIND_WORKER_TOKEN", "") if args.demo_control_fd is not None else ""
+        headers = {"X-FloorMind-Worker": token} if token else None
+        with httpx.Client(base_url=args.base_url, headers=headers) as client:
+            if args.demo_control_fd is not None:
+                client.get("/demo/replay/worker").raise_for_status()
             response = client.get(f"/venues/{args.venue}")
             response.raise_for_status()
             venue = response.json()
@@ -469,6 +476,7 @@ def main():
                 readings = YoloPeople(venue, args.weights, args.device, args.confidence,
                                       args.stationary_fraction, obstruction_fraction,
                                       max_sample_gap_s=settings.max_sample_gap_s)
+                on_attached = None
                 if args.ready_fd is not None:
                     first = next(frames, None)
                     if first is None or (replay["usable_until_s"] is not None
@@ -476,9 +484,19 @@ def main():
                         raise ValueError("Replay has no usable video frames")
                     frames = chain((first,), frames)
                     os.write(args.ready_fd, b"1")
-                    os.close(args.ready_fd)
+                    if args.demo_control_fd is None:
+                        os.close(args.ready_fd)
+                    else:
+                        with os.fdopen(args.demo_control_fd) as control:
+                            args.session_id = control.readline().strip()
+                        if not args.session_id:
+                            raise ValueError("Replay startup was cancelled.")
+
+                        def on_attached():
+                            os.write(args.ready_fd, b"A")
+                            os.close(args.ready_fd)
                 result = run_replay(client, venue, replay, frames, readings, args.evidence_root, settings,
-                                    session_id=args.session_id)
+                                    session_id=args.session_id, on_attached=on_attached)
     except httpx.HTTPStatusError as error:
         parser.exit(1, f"{error.request.method} {error.request.url.path}: {error.response.text}\n")
     except (ValueError, OSError, httpx.RequestError) as error:

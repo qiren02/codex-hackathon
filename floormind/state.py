@@ -13,6 +13,7 @@ from uuid import uuid4
 
 
 FRAME_HASH_FIELDS = ("frame_hash", "frame_sha256", "pixel_hash")
+SESSION_TABLES = ("aliases", "commands", "evidence", "frame_identities", "frames", "events", "sessions")
 
 
 def utc_now():
@@ -169,10 +170,13 @@ class Transaction:
     def session_id(self):
         return self.state["session_id"] if self.state else None
 
-    def clear_demo_history(self):
-        # The demo reset and its fresh session commit together.
-        for table in ("aliases", "commands", "evidence", "frame_identities", "frames", "events", "sessions"):
-            self.db.execute(f"DELETE FROM {table}")
+    def delete_other_demo_sessions(self):
+        for table in SESSION_TABLES:
+            self.db.execute(f"DELETE FROM {table} WHERE session_id <> ?", (self.session_id,))
+
+    def discard_demo_session(self, session_id):
+        for table in SESSION_TABLES:
+            self.db.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
 
     @property
     def revision(self):

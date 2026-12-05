@@ -164,6 +164,7 @@ test('retry waits for an accepted post-failure poll and keeps keyboard focus pen
   let finishRetry: (() => Promise<void>) | undefined
   await page.route('**/contract-api/**', async route => {
     const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
+    if (path === '/demo/replay') return route.fulfill({ json: { reset_enabled: false } })
     if (path === '/events') return route.fulfill({ json: { events: [] } })
     if (path === '/venue') return route.fulfill({ json: venue })
     if (path === '/state') {

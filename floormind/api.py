@@ -3,13 +3,11 @@
 import json
 import logging
 import os
-import subprocess
-import sys
 from contextlib import asynccontextmanager
-from importlib.util import find_spec
 from pathlib import Path
-from select import select
-from threading import Thread
+from secrets import compare_digest, token_hex
+from tempfile import TemporaryDirectory
+from threading import Lock
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Query, Request
@@ -17,12 +15,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
+from .demo_worker import prepare_replay_worker
 from .evidence import register_evidence
+from .fixtures import load_fixture, prepare_step
 from .operations import register_operations
 from .owner_summary import record_owner_summary
 from .perception import check_feed_wall_time, feed_wall_status, observe, projected_state, reconcile_frame_hashes
 
 from .state import CommitRejected, Rejected, Store, new_session, utc_now
+from .timed_demo import send_fixture_decision
 from .timed_readiness import register_timed_readiness
 from .world import dispatch_hold, party_input, staff_available, staff_checkin
 
@@ -62,6 +63,9 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
     app.state.store = Store(path, clock)
     app.state.observation_handlers = {}
     app.state.world_hooks = []
+    app.state.demo_fixture_commands = {} if demo_replay_url else None
+    app.state.demo_previous_snapshot = None
+    app.state.demo_worker_token = None
     app.state.venues = {
         layout["venue_id"]: layout
         for file in sorted(Path(venues_dir or ROOT / "venues").glob("*.json"))
@@ -155,7 +159,10 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
         return layout
 
     @app.get("/state")
-    def read_state():
+    def read_state(request: Request):
+        previous = app.state.demo_previous_snapshot
+        if previous is not None and not is_demo_worker(app, request):
+            return previous
         with app.state.store.transaction() as tx:
             if tx.state is None:
                 return wrong_session(tx)
@@ -228,7 +235,13 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
 
     @app.get("/demo/replay")
     def demo_replay_status():
-        return {"reset_enabled": bool(demo_replay_url)}
+        enabled = bool(demo_replay_url)
+        active = False
+        if enabled:
+            with app.state.store.transaction() as tx:
+                active = staff_drill_source(tx) is not None
+        return {"reset_enabled": enabled, "restart_enabled": enabled,
+                "staff_drill_enabled": enabled, "staff_drill_active": active}
 
     if demo_replay_url:
         register_demo_replay(app, demo_replay_url)
@@ -238,74 +251,181 @@ def create_app(db_path=None, *, clock=utc_now, venues_dir=None, evidence_root=No
     return app
 
 
-def launch_demo_replay(base_url, state, replay, evidence_root):
-    if find_spec("ultralytics") is None or find_spec("cv2") is None:
-        raise OSError("Replay vision dependencies are unavailable.")
-    with (ROOT / replay["clip"]).open("rb") as clip:
-        if clip.read(42).startswith(b"version https://git-lfs.github.com/spec/v1"):
-            raise OSError("Replay clip is a Git LFS pointer.")
-    ready_read, ready_write = os.pipe()
-    try:
-        try:
-            worker = subprocess.Popen(
-                [sys.executable, "-m", "floormind.replay", replay["replay_id"],
-                 "--venue", state["venue_id"], "--session-id", state["session_id"],
-                 "--ready-fd", str(ready_write),
-                 "--base-url", base_url, "--evidence-root", str(evidence_root),
-                 "--weights", os.environ.get("FLOORMIND_DEMO_WEIGHTS", "yolo26s.pt"),
-                 "--playback-speed", str(state["feed"]["playback_speed"])],
-                cwd=ROOT, pass_fds=(ready_write,),
-            )
-        finally:
-            os.close(ready_write)
-        if not select([ready_read], [], [], 8)[0] or os.read(ready_read, 1) != b"1":
-            worker.kill()
-            worker.wait()
-            raise OSError("Replay worker could not open the clip and load its model.")
-    finally:
-        os.close(ready_read)
-    Thread(target=worker.wait, daemon=True).start()
-
-
 def register_demo_replay(app, base_url):
+    worker_token = token_hex(24)
+    app.state.demo_worker_token = worker_token
+    transitions = Lock()
+
+    @app.get("/demo/replay/worker")
+    def worker_instance(request: Request):
+        return Response(status_code=204 if is_demo_worker(app, request) else 403)
+
+    def start_replay(request, body, *, clear_history):
+        command_id = body.get("command_id")
+        source_id = body.get("session_id")
+        action = "reset" if clear_history else "restart"
+        namespace = f"demo_replay_{action}:{source_id}"
+        store = app.state.store
+        received = request.state.received_at
+        try:
+            with transitions:
+                with store.transaction(received_at=received) as tx:
+                    if not valid_command_id(command_id):
+                        return error_response(tx, 422, "rejected", reasons=["invalid_command_id"])
+                    cached = tx.response(namespace, command_id)
+                    if cached is not None and cached[1]["session_id"] == tx.session_id:
+                        return JSONResponse(cached[1], status_code=cached[0])
+                    if tx.state is None or source_id != tx.session_id:
+                        return wrong_session(tx)
+                    if clear_history:
+                        source = tx.state if tx.state["mode"] == "replay" else None
+                    else:
+                        source = tx.state if ended_real_replay(tx.state) else staff_drill_source(tx)
+                    if source is None:
+                        reason = "replay_session_required" if clear_history else "ended_replay_required"
+                        return error_response(tx, 422, "rejected", reasons=[reason])
+                    layout = app.state.venues.get(source["venue_id"])
+                    replay = next((item for item in layout["camera"]["replays"]
+                                   if item["replay_id"] == source["replay_id"]), None) if layout else None
+                    if replay is None:
+                        return error_response(tx, 422, "rejected", reasons=["unknown_replay"])
+                    speed = source["feed"]["playback_speed"]
+
+                with prepare_replay_worker(base_url, layout["venue_id"], replay, app.state.evidence_root,
+                                           speed, worker_token) as attach:
+                    try:
+                        with store.transaction(received_at=received) as tx:
+                            if source_id != tx.session_id:
+                                return wrong_session(tx)
+                            app.state.demo_previous_snapshot = projected_state(tx)
+                            new_session(tx, layout, {"mode": "replay", "label": replay["replay_id"],
+                                                    "initial_dispatch_hold": True}, replay)
+                            tx.state["feed"]["playback_speed"] = speed
+                            pending_id = tx.session_id
+                        try:
+                            attach(pending_id)
+                        except OSError:
+                            with store.transaction(received_at=received) as tx:
+                                tx.discard_demo_session(pending_id)
+                            raise
+                        with store.transaction(received_at=received) as tx:
+                            if pending_id != tx.session_id:
+                                return wrong_session(tx)
+                            if clear_history:
+                                tx.delete_other_demo_sessions()
+                            result = {"session_id": tx.session_id, "revision": tx.revision}
+                            tx.record_response(namespace, command_id, 201, result)
+                        return result
+                    finally:
+                        app.state.demo_previous_snapshot = None
+        except OSError:
+            logging.getLogger(__name__).exception("Unable to attach demo replay worker")
+            return JSONResponse({"error": "replay_worker_unavailable"}, status_code=503)
+
     @app.post("/demo/replay/reset", status_code=201)
     def reset_demo_replay(request: Request, body: dict = Depends(command_body)):
+        return start_replay(request, body, clear_history=True)
+
+    def start_drill(request, body):
         command_id = body.get("command_id")
+        source_id = body.get("session_id")
         try:
             with app.state.store.transaction(received_at=request.state.received_at) as tx:
                 if not valid_command_id(command_id):
                     return error_response(tx, 422, "rejected", reasons=["invalid_command_id"])
-                cached = tx.response("demo_replay_reset", command_id)
+                if not isinstance(source_id, str):
+                    return wrong_session(tx)
+                namespace = f"demo_replay_staff_drill:{source_id}"
+                cached = tx.response(namespace, command_id)
                 if cached is not None and cached[1]["session_id"] == tx.session_id:
                     return JSONResponse(cached[1], status_code=cached[0])
-                if tx.state is None or body.get("session_id") != tx.session_id:
+                if tx.state is None or source_id != tx.session_id:
                     return wrong_session(tx)
-                if tx.state["mode"] != "replay":
-                    return error_response(tx, 422, "rejected", reasons=["replay_session_required"])
-                layout = app.state.venues[tx.state["venue_id"]]
+                source = tx.state if ended_real_replay(tx.state) else None
+                if source is None:
+                    return error_response(tx, 422, "rejected", reasons=["ended_replay_required"])
+                layout = app.state.venues.get(source["venue_id"])
                 replay = next((item for item in layout["camera"]["replays"]
-                               if item["replay_id"] == tx.state["replay_id"]), None)
+                               if item["replay_id"] == source["replay_id"]), None) if layout else None
                 if replay is None:
                     return error_response(tx, 422, "rejected", reasons=["unknown_replay"])
-                speed = tx.state["feed"]["playback_speed"]
-                tx.clear_demo_history()
-                new_session(tx, layout, {
-                    "mode": "replay", "label": replay["replay_id"], "initial_dispatch_hold": True,
-                }, replay)
-                tx.state["feed"]["playback_speed"] = speed
-                launch_demo_replay(base_url, tx.state, replay, app.state.evidence_root)
-                result = {"session_id": tx.session_id, "revision": tx.revision}
-                tx.record_response("demo_replay_reset", command_id, 201, result)
+
+                name, script = load_fixture("staff-drill")
+                if script["session"]["venue_id"] != layout["venue_id"]:
+                    return error_response(tx, 422, "rejected", reasons=["staff_drill_venue_required"])
+                new_session(tx, layout, script["session"], None)
+                tx.runtime["demo_staff_drill_source"] = source_id
+                with tx.command(validate_playing_feed=validate_playing_feed):
+                    task_id = run_staff_drill(app, tx, layout, name, script["steps"])
+                    result = {"session_id": tx.session_id, "revision": tx.revision, "task_id": task_id}
+                    tx.record_response(namespace, command_id, 201, result)
                 return result
-        except OSError:
-            logging.getLogger(__name__).exception("Unable to start demo replay")
-            return JSONResponse({"error": "replay_worker_unavailable"}, status_code=503)
+        except (OSError, Rejected, ValueError):
+            logging.getLogger(__name__).exception("Unable to start staff drill")
+            return JSONResponse({"error": "staff_drill_unavailable"}, status_code=503)
+
+    @app.post("/demo/replay/restart", status_code=201)
+    def restart_demo_replay(request: Request, body: dict = Depends(command_body)):
+        return start_replay(request, body, clear_history=False)
+
+    @app.post("/demo/replay/staff-drill", status_code=201)
+    def start_staff_drill(request: Request, body: dict = Depends(command_body)):
+        return start_drill(request, body)
+
+
+def is_demo_worker(app, request):
+    token = request.headers.get("X-FloorMind-Worker", "")
+    expected = app.state.demo_worker_token
+    return expected is not None and compare_digest(token.encode(), expected.encode())
+
+
+def ended_real_replay(state):
+    return (state["mode"] == "replay" and state["footage_kind"] == "real"
+            and state["feed"]["status"] == "ended")
+
+
+def staff_drill_source(tx):
+    source_id = tx.runtime.get("demo_staff_drill_source")
+    if not source_id or tx.state["mode"] != "fixture":
+        return None
+    row = tx.db.execute("SELECT state FROM sessions WHERE session_id = ?", (source_id,)).fetchone()
+    source = json.loads(row["state"]) if row else None
+    if source and source["venue_id"] == tx.state["venue_id"] and ended_real_replay(source):
+        return source
+    return None
+
+
+def run_staff_drill(app, tx, layout, name, steps):
+    number = 0
+
+    def send(path, **body):
+        nonlocal number
+        number += 1
+        return app.state.demo_fixture_commands[path](tx, {
+            **body, "session_id": tx.session_id, "command_id": f"cmd_staff_drill_{number}",
+        })
+
+    evidence_root = app.state.evidence_root
+    evidence_root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=evidence_root) as directory:
+        root = Path(directory)
+        for step in steps:
+            path, body = prepare_step(step, name, tx.session_id, layout, root, tx.clock)
+            if path == "/evidence":
+                body["files"] = {key: str((root / file).relative_to(evidence_root))
+                                 for key, file in body["files"].items()}
+            send(path, **body)
+    cue, = tx.state["incidents"]
+    return send_fixture_decision(send, tx.state, cue, "check_readiness", {}, tx.clock,
+                                 reason="Inspect T2 for cleaning after a simulated departure")
 
 
 def maintain_world(app, tx):
     if tx.state is None:
         return
-    check_feed_wall_time(tx)
+    # The drill is a finite scripted snapshot without a background camera worker.
+    if app.state.demo_fixture_commands is None or not tx.runtime.get("demo_staff_drill_source"):
+        check_feed_wall_time(tx)
     for hook in app.state.world_hooks:
         hook(tx)
 
@@ -328,7 +448,24 @@ def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=N
         if isinstance(alias_id, str):
             tx.remember(alias, alias_id, {"status": status, "body": result})
         tx.record_response(tx.session_id, command_id, status, result)
-        return JSONResponse(result, status_code=status)
+        return result
+
+    def perform(tx, body, path_params):
+        result = handler(tx, body, **path_params)
+        if maintain:
+            for hook in app.state.world_hooks:
+                hook(tx)
+        return record_result(tx, body["command_id"], body.get(alias) if alias else None, 200, result)
+
+    if app.state.demo_fixture_commands is not None and path in (
+        "/staff/checkins", "/evidence", "/observations", "/decisions", "/actions",
+    ):
+        def fixture_command(tx, body):
+            if maintain:
+                maintain_world(app, tx)
+            return perform(tx, body, {})
+
+        app.state.demo_fixture_commands[path] = fixture_command
 
     def endpoint(request: Request, body: dict = Depends(command_body)):
         with app.state.store.transaction(received_at=request.state.received_at) as tx:
@@ -349,11 +486,7 @@ def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=N
                 maintain_world(app, tx)
             try:
                 with tx.command(validate_playing_feed=validate_playing_feed):
-                    result = handler(tx, body, **request.path_params)
-                    if maintain:
-                        for hook in app.state.world_hooks:
-                            hook(tx)
-                    return record_result(tx, command_id, alias_id, 200, result)
+                    return JSONResponse(perform(tx, body, request.path_params))
             except Rejected as error:
                 if isinstance(error, CommitRejected):
                     tx.now = tx.clock()
@@ -367,7 +500,7 @@ def add_command(app, path, handler, *, actor, provenance, maintain=True, alias=N
                     payload = {"decision_id": body.get("decision_id"), **request.path_params, **payload}
                 tx.emit(event, event_actor, event_provenance, {"reasons": error.reasons, **payload})
                 result = {"error": "rejected", "reasons": error.reasons, **payload}
-                return record_result(tx, command_id, alias_id, 422, result)
+                return JSONResponse(record_result(tx, command_id, alias_id, 422, result), status_code=422)
 
     app.add_api_route(path, endpoint, methods=["POST"], name=handler.__name__)
 
@@ -380,7 +513,7 @@ def create_replay_app():
 
 
 def create_demo_app():
-    """Enable destructive replay reset for a dedicated, loopback-only demo database."""
+    """Enable replay controls for a dedicated, loopback-only demo database."""
     base_url = os.environ.get("FLOORMIND_DEMO_API", "http://127.0.0.1:8000")
     if urlparse(base_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("FLOORMIND_DEMO_API must use a loopback address.")

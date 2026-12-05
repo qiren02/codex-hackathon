@@ -45,12 +45,28 @@ def render_evidence(root, name, session_id, venue, body):
     return {"frame": str(image_path.relative_to(root)), "crop": str(crop_path.relative_to(root))}
 
 
-def play_fixture(client, fixture, *, evidence_root=None, on_step=None, step_delay=0, clock=utc_now):
-    """Send the fixture's explicit input sequence and report each accepted step."""
+def load_fixture(fixture):
     fixture_path = Path(fixture)
     if not fixture_path.is_file():
         fixture_path = ROOT / "fixtures" / f"{fixture}.json"
-    script = json.loads(fixture_path.read_text())
+    return fixture_path.stem, json.loads(fixture_path.read_text())
+
+
+def prepare_step(step, name, session_id, venue, root, clock):
+    path = step["path"]
+    body = step["body"].copy()
+    if path in ("/observations", "/evidence"):
+        body.update(actor="fixture", provenance="simulation")
+    if path == "/observations" and body.get("kind") == "likely_departure":
+        body.setdefault("cue_started_at", timestamp(clock()))
+    if path == "/evidence" and "files" not in body:
+        body["files"] = render_evidence(root, name, session_id, venue, body)
+    return path, body
+
+
+def play_fixture(client, fixture, *, evidence_root=None, on_step=None, step_delay=0, clock=utc_now):
+    """Send the fixture's explicit input sequence and report each accepted step."""
+    name, script = load_fixture(fixture)
     root = Path(evidence_root or os.environ.get("FLOORMIND_EVIDENCE_ROOT", ROOT / ".floormind" / "evidence"))
     nonce = uuid4().hex
     started = client.post("/sessions", json={**script["session"], "command_id": f"cmd_{nonce}_start"})
@@ -61,17 +77,8 @@ def play_fixture(client, fixture, *, evidence_root=None, on_step=None, step_dela
     venue = response.json()
 
     for number, step in enumerate(script["steps"]):
-        body = {
-            "session_id": session_id, "command_id": f"cmd_{nonce}_{number}",
-            **step["body"],
-        }
-        if step["path"] in ("/observations", "/evidence"):
-            body.update(actor="fixture", provenance="simulation")
-        if step["path"] == "/observations" and body.get("kind") == "likely_departure":
-            body.setdefault("cue_started_at", timestamp(clock()))
-        if step["path"] == "/evidence" and "files" not in body:
-            body["files"] = render_evidence(root, fixture_path.stem, session_id, venue, body)
-        response = client.post(step["path"], json=body)
+        path, body = prepare_step(step, name, session_id, venue, root, clock)
+        response = client.post(path, json={"session_id": session_id, "command_id": f"cmd_{nonce}_{number}", **body})
         response.raise_for_status()
         if on_step:
             on_step(step, response.json())

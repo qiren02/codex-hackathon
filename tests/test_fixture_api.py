@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -522,13 +523,29 @@ def test_invalid_nested_json_is_rejected_before_storing_state_or_audit(client, p
     assert valid.status_code == 200
 
 
+def mock_demo_worker(monkeypatch, *, failure=None):
+    launches = []
+
+    @contextmanager
+    def prepare(base_url, venue_id, replay, evidence_root, speed, token):
+        if failure == "prepare":
+            raise OSError("worker preparation failed")
+
+        def attach(session_id):
+            if failure == "attach":
+                raise OSError("worker attach failed")
+            launches.append((session_id, venue_id, replay["replay_id"], speed))
+
+        yield attach
+
+    monkeypatch.setattr("floormind.api.prepare_replay_worker", prepare)
+    return launches
+
+
 def test_demo_replay_reset_replaces_sqlite_history_and_restarts_same_clip(tmp_path, monkeypatch):
     import sqlite3
 
-    from floormind import api
-
-    launches = []
-    monkeypatch.setattr(api, "launch_demo_replay", lambda *args: launches.append(args), raising=False)
+    launches = mock_demo_worker(monkeypatch)
     db = tmp_path / "replay.sqlite3"
     app = create_app(db, evidence_root=tmp_path / "evidence", demo_replay_url="http://127.0.0.1:8000")
     with TestClient(app) as client:
@@ -545,7 +562,7 @@ def test_demo_replay_reset_replaces_sqlite_history_and_restarts_same_clip(tmp_pa
         assert state["video_time_s"] == 0
         assert state["waiting_parties"] == []
         assert client.post("/demo/replay/reset", json=request).json() == response.json()
-        assert len(launches) == 1
+        assert launches == [(session, "venue_xynese", "xynese_202812", 1)]
         post(client, old, "cmd_delayed", "/host/parties", expected=409, size=4, status="waiting", source="host")
 
         with sqlite3.connect(db) as connection:
@@ -560,18 +577,54 @@ def test_demo_replay_reset_is_disabled_on_standard_api(client):
     assert client.post("/demo/replay/reset", json={"session_id": session, "command_id": "cmd_reset"}).status_code == 404
 
 
-def test_demo_replay_reset_keeps_state_when_worker_launch_fails(tmp_path, monkeypatch):
-    from floormind import api
+@pytest.mark.parametrize("failure", ["prepare", "attach"])
+def test_demo_replay_reset_keeps_state_when_worker_launch_fails(tmp_path, monkeypatch, failure):
+    import sqlite3
 
-    def fail(*args):
-        raise OSError("worker launch failed")
-
-    monkeypatch.setattr(api, "launch_demo_replay", fail, raising=False)
-    with TestClient(create_app(tmp_path / "state.sqlite3", demo_replay_url="http://127.0.0.1:8000")) as client:
+    mock_demo_worker(monkeypatch, failure=failure)
+    db = tmp_path / "state.sqlite3"
+    with TestClient(create_app(db, demo_replay_url="http://127.0.0.1:8000")) as client:
         session = start(client, mode="replay", replay_id="xynese_202812")
+        post(client, session, "cmd_waiting", "/host/parties", size=4, status="waiting", source="host")
         response = client.post("/demo/replay/reset", json={"session_id": session, "command_id": "cmd_reset"})
         assert response.status_code == 503
-        assert client.get("/state").json()["session_id"] == session
+        state = client.get("/state").json()
+        assert state["session_id"] == session
+        assert len(state["waiting_parties"]) == 1
+        with sqlite3.connect(db) as connection:
+            assert connection.execute("SELECT session_id FROM sessions").fetchall() == [(session,)]
+
+
+def test_demo_worker_loading_leaves_api_available_and_cannot_replace_a_new_session(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    ready = Event()
+    release = Event()
+    launches = []
+
+    @contextmanager
+    def prepare(*args):
+        ready.set()
+        assert release.wait(timeout=5)
+        yield launches.append
+
+    monkeypatch.setattr("floormind.api.prepare_replay_worker", prepare)
+    app = create_app(tmp_path / "demo.sqlite3", demo_replay_url="http://127.0.0.1:8000")
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        session = start(client, mode="replay", replay_id="xynese_202812")
+        future = pool.submit(client.post, "/demo/replay/reset",
+                             json={"session_id": session, "command_id": "cmd_reset"})
+        try:
+            assert ready.wait(timeout=2)
+            replacement = pool.submit(start, client, "cmd_new_session").result(timeout=2)
+        finally:
+            release.set()
+        response = future.result(timeout=2)
+        assert response.status_code == 409
+        assert response.json()["current_session_id"] == replacement
+        assert client.get("/state").json()["session_id"] == replacement
+        assert launches == []
 
 
 def test_existing_replay_database_loads_with_the_renamed_layout(tmp_path, monkeypatch):
@@ -596,3 +649,128 @@ def test_existing_replay_database_loads_with_the_renamed_layout(tmp_path, monkey
         assert state["replay_id"] == "xynese_202812"
         assert client.get("/venue").json()["camera"]["camera_id"] == "cam_xynese_1"
         assert client.get("/events", params={"session_id": session}).json()["events"][0]["payload"]["label"] == "xynese_202812"
+
+
+def end_demo_clip(client, session, *, speed=2):
+    post(client, session, "cmd_end_clip", "/observations", actor="perception", provenance="observed",
+         kind="heartbeat", segment_id="seg_1", video_time_s=20, frame_index=60,
+         playback="ended", playback_speed=speed)
+
+
+def test_demo_restart_preserves_history_and_rejects_stale_sessions(tmp_path, monkeypatch):
+    import sqlite3
+
+    launches = mock_demo_worker(monkeypatch)
+    db = tmp_path / "replay.sqlite3"
+    with TestClient(create_app(db, demo_replay_url="http://127.0.0.1:8000")) as client:
+        old = start(client, mode="replay", replay_id="xynese_202702")
+        assert post(client, old, "cmd_restart", "/demo/replay/restart", expected=422)["reasons"] == [
+            "ended_replay_required",
+        ]
+        post(client, old, "cmd_waiting", "/host/parties", size=4, status="waiting", source="host")
+        end_demo_clip(client, old)
+        restarted = post(client, old, "cmd_restart", "/demo/replay/restart", expected=201)
+        assert restarted["session_id"] != old
+        assert post(client, old, "cmd_restart", "/demo/replay/restart", expected=201) == restarted
+        post(client, old, "cmd_late_restart", "/demo/replay/restart", expected=409)
+        state = client.get("/state").json()
+        assert state["session_id"] == restarted["session_id"]
+        assert state["replay_id"] == "xynese_202702"
+        assert state["feed"]["playback_speed"] == 2
+        assert state["video_time_s"] == 0
+        assert state["waiting_parties"] == []
+        assert launches == [(restarted["session_id"], "venue_xynese", "xynese_202702", 2)]
+        with sqlite3.connect(db) as connection:
+            assert connection.execute("SELECT session_id FROM sessions ORDER BY sequence").fetchall() == [
+                (old,), (restarted["session_id"],),
+            ]
+            assert connection.execute("SELECT count(*) FROM events WHERE session_id = ?", (old,)).fetchone()[0] > 1
+            assert connection.execute(
+                "SELECT count(*) FROM commands WHERE session_id = ? AND command_id = 'cmd_waiting'", (old,),
+            ).fetchone() == (1,)
+
+
+def test_demo_drill_commits_simulated_t2_assignment_and_can_return_to_cctv(tmp_path, monkeypatch, wall_clock):
+    mock_demo_worker(monkeypatch)
+    db = tmp_path / "replay.sqlite3"
+    with TestClient(create_app(db, clock=wall_clock, evidence_root=tmp_path / "evidence",
+                               demo_replay_url="http://127.0.0.1:8000")) as client:
+        old = start(client, mode="replay", replay_id="xynese_202812")
+        post(client, old, "cmd_drill", "/demo/replay/staff-drill", expected=422)
+        end_demo_clip(client, old)
+        result = post(client, old, "cmd_drill", "/demo/replay/staff-drill", expected=201)
+        fixture = result["session_id"]
+        assert post(client, old, "cmd_drill", "/demo/replay/staff-drill", expected=201) == result
+        assert client.get("/demo/replay").json()["staff_drill_active"] is True
+        wall_clock.advance(11)
+        state = client.get("/state").json()
+        assert (state["session_id"], state["mode"], state["footage_kind"]) == (fixture, "fixture", "none")
+        assert state["replay_id"] is None
+        by_table = {table["table_id"]: table for table in state["tables"]}
+        assert by_table["tbl_02"]["provenance"] == "simulation"
+        assert by_table["tbl_02"]["readiness"] == "unknown"
+        assert sum(table["occupancy"] == "occupied" for table in by_table.values()) >= 2
+        assert len(state["tasks"]) == 1
+        task = state["tasks"][0]
+        assert (task["task_id"], task["status"], task["table_id"], task["task_type"]) == (
+            result["task_id"], "assigned", "tbl_02", "readiness_check",
+        )
+        assert task["provenance"] == "simulation"
+        assert "simulated departure" in task["reason"]
+        assert task["physical_outcome"]["status"] == "pending"
+        assert task["assignee_staff_id"] == "stf_aisha"
+        assert state["staff"][0]["committed_task_id"] == task["task_id"]
+        events = client.get("/events", params={"session_id": fixture}).json()["events"]
+        assert "Staff drill" in events[0]["payload"]["label"]
+        assert {event["provenance"] for event in events if event["type"] in (
+            "likely_departure", "table_state_changed", "task_assigned",
+        )} == {"simulation"}
+        evidence = client.get("/evidence/" + task["evidence_ids"][0]).json()
+        assert evidence["source_kind"] == "fixture_script"
+        assert client.get("/evidence/" + task["evidence_ids"][0] + "/crop.jpg").status_code == 200
+        task_path = "/tasks/" + task["task_id"]
+        post(client, fixture, "cmd_ack_drill", task_path + "/ack", staff_id="stf_aisha")
+        post(client, fixture, "cmd_report_drill", task_path + "/report-done",
+             staff_id="stf_aisha", outcome="table_not_ready")
+        task = client.get("/state").json()["tasks"][0]
+        assert task["reported"]["outcome"] == "table_not_ready"
+        assert task["physical_outcome"]["status"] == "pending"
+
+        restarted = post(client, fixture, "cmd_return", "/demo/replay/restart", expected=201)
+        state = client.get("/state").json()
+        assert state["session_id"] == restarted["session_id"]
+        assert (state["mode"], state["replay_id"], state["feed"]["playback_speed"]) == (
+            "replay", "xynese_202812", 2,
+        )
+        assert state["tasks"] == []
+        assert client.get("/demo/replay").json()["staff_drill_active"] is False
+
+
+def test_demo_replay_transitions_are_unavailable_on_standard_api_and_reject_regular_fixtures(client, tmp_path):
+    paths = ("/demo/replay/restart", "/demo/replay/staff-drill")
+    for route in paths:
+        assert client.post(route, json={"session_id": "ses_old", "command_id": "cmd_transition"}).status_code == 404
+
+    with TestClient(create_app(tmp_path / "demo.sqlite3", demo_replay_url="http://127.0.0.1:8000")) as demo:
+        session = start(demo, label="Staff drill · simulated T2 departure and readiness")
+        assert demo.get("/demo/replay").json()["staff_drill_active"] is False
+        for route in paths:
+            post(demo, session, "cmd_transition", route, expected=422)
+
+
+def test_demo_drill_rolls_back_if_assignment_authority_rejects(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setattr("floormind.operations.FixturePolicy.can_assign", lambda context: ["role_not_eligible"])
+    db = tmp_path / "demo.sqlite3"
+    evidence_root = tmp_path / "evidence"
+    with TestClient(create_app(db, evidence_root=evidence_root, demo_replay_url="http://127.0.0.1:8000")) as client:
+        session = start(client, mode="replay", replay_id="xynese_202812")
+        end_demo_clip(client, session)
+        post(client, session, "cmd_staff_drill", "/demo/replay/staff-drill", expected=503)
+        assert client.get("/state").json()["session_id"] == session
+        assert client.get("/demo/replay").json()["staff_drill_active"] is False
+        assert list(evidence_root.iterdir()) == []
+        with sqlite3.connect(db) as connection:
+            assert connection.execute("SELECT session_id FROM sessions").fetchall() == [(session,)]
+            assert connection.execute("SELECT count(*) FROM evidence").fetchone() == (0,)
