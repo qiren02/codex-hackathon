@@ -90,6 +90,9 @@ def record_decision(tx, body):
     if (kind not in ("timed_check", "ranking", "hold", "outcome")
             or submitted_status not in ("ok", "failed", "invalid", "late")):
         raise Rejected("invalid_decision")
+    model_output = body.get("model_output")
+    fixture_stub = (kind == "timed_check" and isinstance(model_output, dict)
+                    and model_output.get("source") == "fixture_agent_stub")
     status = submitted_status
     if status == "ok":
         incident_id = body.get("incident_id")
@@ -103,6 +106,14 @@ def record_decision(tx, body):
             status = "invalid"
         elif kind == "ranking":
             status = ranking_status(tx, body)
+        elif kind == "timed_check":
+            incident = by_id(tx, "incidents", "incident_id", incident_id)
+            if (body["choice"] not in ("check_readiness", "wait")
+                    or (incident and incident["kind"] != "likely_departure")
+                    or (fixture_stub and tx.state["mode"] != "fixture")):
+                status = "invalid"
+            elif incident and incident["status"] == "expired":
+                status = "late"
     record = {key: value for key, value in body.items() if key not in ("session_id", "command_id")}
     record.update(status=status, commit_result=None)
     if status != submitted_status:
@@ -121,7 +132,8 @@ def record_decision(tx, body):
             key: record[key] for key in ("decision_id", "candidate_ids", "items", "decided_at", "depends_on")
         }
         tx.state["ranking"]["status"] = "current"
-    tx.emit("decision_recorded", "agent", "inferred", {**record, "ranking_published": published})
+    provenance = "simulation" if fixture_stub and tx.state["mode"] == "fixture" else "inferred"
+    tx.emit("decision_recorded", "agent", provenance, {**record, "ranking_published": published})
     result = {"decision_id": decision_id, "recorded": True, "ranking_published": published}
     tx.remember("decision", decision_id, result)
     return result

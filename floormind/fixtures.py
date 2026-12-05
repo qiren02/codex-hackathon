@@ -11,6 +11,8 @@ from uuid import uuid4
 import httpx
 from PIL import Image, ImageDraw
 
+from .state import timestamp, utc_now
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -43,7 +45,7 @@ def render_evidence(root, name, session_id, venue, body):
     return {"frame": str(image_path.relative_to(root)), "crop": str(crop_path.relative_to(root))}
 
 
-def play_fixture(client, fixture, *, evidence_root=None, on_step=None, step_delay=0):
+def play_fixture(client, fixture, *, evidence_root=None, on_step=None, step_delay=0, clock=utc_now):
     """Send the fixture's explicit input sequence and report each accepted step."""
     fixture_path = Path(fixture)
     if not fixture_path.is_file():
@@ -65,6 +67,8 @@ def play_fixture(client, fixture, *, evidence_root=None, on_step=None, step_dela
         }
         if step["path"] in ("/observations", "/evidence"):
             body.update(actor="fixture", provenance="simulation")
+        if step["path"] == "/observations" and body.get("kind") == "likely_departure":
+            body.setdefault("cue_started_at", timestamp(clock()))
         if step["path"] == "/evidence" and "files" not in body:
             body["files"] = render_evidence(root, fixture_path.stem, session_id, venue, body)
         response = client.post(step["path"], json=body)

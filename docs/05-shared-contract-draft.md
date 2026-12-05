@@ -201,12 +201,12 @@ The worker reports **two facts**. The server derives the 4-state label.
 C's **timed path** starts from a cue that fires **before** the 10 s "vacant" rule completes.
 
 - **When the worker sends it:** a table is `occupied`, all reliably tracked seated guests have left its seating area, and no seated guest remains for `cue_confirm_s` of source video time (default **1.0 s**, several samples). Visibility must be usable. A partial departure may update the count but never opens a complete `likely_departure` cue or implies vacancy; an uncertain remaining count produces no cue.
-- **Payload:** `POST /observations` with `kind: likely_departure` and `{ observation_id, table_id, video_time_s, cue_started_at, evidence_id, visibility, confidence, detections }`.
+- **Payload:** `POST /observations` with `kind: likely_departure` and `{ observation_id, table_id, video_time_s, cue_started_at, evidence_id, visibility, confidence, detections }`. Use `visibility: usable`, a UTC wall `cue_started_at`, and the registered evidence ID for the same table and source time. The worker supplies `detections: {complete_departure: true, seated_remaining: 0}` for confirmed complete departures.
 - **What the server does:**
   - opens an **incident** (`inc_NN`, status `open`);
   - attaches a wall-clock **deadline** `expires_at = received_at + cue_ttl_s` (default 20 s ⚠ APPROVE);
   - emits `likely_departure`.
-  - **The stabilised table facts don't change.**
+  - **The stabilised table facts don't change.** The `likely_departure` event provides `observation_id`, `incident_id`, `cue_started_at`, `received_at` and `expires_at` for consumers. The `task_assigned` event provides the assignment commit timestamp. B records when the staff UI first presents the actionable task.
   - A retry with the same `observation_id` returns the same incident.
 - **Invalidation command:** the worker posts `POST /observations` with `kind: likely_departure_invalidated`, a new `observation_id`, `invalidates_observation_id` (the original cue), `table_id`, `video_time_s`, `reason: guest_returned|view_blocked`, and `evidence_id` for the returning guest or blocked view. A resolves the original cue to its incident and invalidates it even if stabilized occupancy remains `occupied`. A repeated invalidation is idempotent; a wrong-table/session cue reference is rejected. A also invalidates open cues on stale/feed-loss conditions without waiting for a worker command. All emit `likely_departure_invalidated` with the original cue and incident IDs. If vacancy is confirmed, the incident stays open and links the state event, but later contradictory occupancy or lost evidence still invalidates it.
 - **Expiry:** after `expires_at`, the incident's timed decision can no longer commit (`expired`). The server emits `incident_expired`.
@@ -872,6 +872,9 @@ Types:
 **R1b expectations:** `POST /sessions` selects `replay_id: oshxona_202702` in replay mode. Run from zero to EOF at approximately source-time 1×; foreground occupancy remains occupied after initialization, with no complete-table departure or readiness claim. Use a new session ID and reset all runtime state even after R1. Reject old-session writes and drop late snapshots; never infer changes across the source-time gap.
 
 ### T1 — timed readiness [P0]
+
+Run `uv run python -m floormind.timed_demo` and `uv run python -m floormind.timed_demo --choice wait` against the HTTP service. The stub identifies its simulated decisions with `model_output.source: fixture_agent_stub`. The runner measures cue receipt to the first actionable API snapshot. Staff UI render and real onset remain separate measurements.
+
 | # | Input | Expected (harness) |
 |---|---|---|
 | 1 | `tbl_01` occupied; Aisha available; dispatch released | — |

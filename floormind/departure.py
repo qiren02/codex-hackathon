@@ -11,11 +11,11 @@ from .task_lifecycle import BLOCKED_VIEW, bound_evidence, by_id, current_evidenc
 CUE_TTL_SECONDS = 20
 
 
-def cue_evidence(tx, table, body):
+def cue_evidence(tx, table, body, *, fresh=True):
     evidence = bound_evidence(tx, body.get("evidence_id"), table["table_id"])
     if (evidence is None or not valid_time(body.get("video_time_s"))
             or evidence["video_time_s"] != body["video_time_s"] or evidence["repeated_frame"]
-            or tx.state["video_time_s"] - evidence["video_time_s"] > 15
+            or (fresh and tx.state["video_time_s"] - evidence["video_time_s"] > 15)
             or any(key in body and body[key] != evidence[key] for key in ("frame_index", "camera_id", "segment_id"))):
         raise Rejected("evidence_not_current")
     return evidence
@@ -26,8 +26,12 @@ def open_cue(tx, body):
     if tx.state["mode"] == "replay" and not table["monitored"]:
         raise Rejected("not_monitored")
     confidence = body.get("confidence")
-    if (not timezone_timestamp(body.get("cue_started_at")) or body.get("visibility") != "clear"
-            or not valid_time(confidence) or confidence > 1 or not isinstance(body.get("detections"), dict)):
+    detections = body.get("detections")
+    if (not timezone_timestamp(body.get("cue_started_at")) or body.get("visibility") != "usable"
+            or not valid_time(confidence) or confidence > 1 or not isinstance(detections, dict)
+            or detections.get("complete_departure", True) is not True
+            or type(detections.get("seated_remaining", 0)) is not int
+            or detections.get("seated_remaining", 0) != 0):
         raise Rejected("invalid_departure_cue")
     if table["occupancy"] != "occupied":
         raise Rejected("obsolete")
@@ -39,11 +43,13 @@ def open_cue(tx, body):
         evidence["video_time_s"] == previous["video_time_s"] and evidence["frame_index"] == previous["frame_index"]
     )):
         raise Rejected("evidence_not_current")
-    if any(incident["kind"] == "likely_departure" and incident["incident_id"] in table["open_incident_ids"]
+    if any(incident["kind"] == "likely_departure" and incident["table_id"] == table["table_id"]
+           and (incident["status"] == "open" or evidence["video_time_s"] <= incident["opened_video_s"])
            for incident in tx.state["incidents"]):
         raise Rejected("duplicate_incident")
 
-    register_feed_frame(tx, evidence)
+    if register_feed_frame(tx, evidence) == "repeated":
+        raise Rejected("evidence_not_current")
     check_table_freshness(tx)
     if table["stale"]:
         raise Rejected("evidence_not_current")
@@ -88,12 +94,14 @@ def invalidate_observation(tx, body):
     reason = body.get("reason")
     if reason not in ("guest_returned", "view_blocked"):
         raise Rejected("invalid_invalidation_reason")
-    if incident["status"] == "open":
-        evidence = cue_evidence(tx, table, body)
-        baseline = bound_evidence(tx, incident["evidence_id"], table["table_id"])
-        if not newer_frame(evidence, baseline):
+    open_incident = incident["status"] == "open"
+    evidence = cue_evidence(tx, table, body, fresh=open_incident)
+    baseline = bound_evidence(tx, incident["evidence_id"], table["table_id"])
+    if not newer_frame(evidence, baseline):
+        raise Rejected("evidence_not_current")
+    if open_incident:
+        if register_feed_frame(tx, evidence) == "repeated":
             raise Rejected("evidence_not_current")
-        register_feed_frame(tx, evidence)
         check_table_freshness(tx)
         invalidate_cue(tx, incident, reason, body=body)
     return {key: incident[key] for key in ("incident_id", "status")}
@@ -132,7 +140,8 @@ def maintain_cues(tx):
             invalidate_cue(tx, incident, "guest_returned")
         elif table["occupancy"] == "vacant" and "confirmed_vacancy_event_id" not in incident:
             for event in tx.events:
-                if event["type"] == "table_state_changed" and event["payload"]["table_id"] == table["table_id"]:
+                if (event["type"] == "table_state_changed" and event["payload"]["table_id"] == table["table_id"]
+                        and event["payload"]["occupancy"] == "vacant"):
                     incident["confirmed_vacancy_event_id"] = event["event_id"]
                     break
 
