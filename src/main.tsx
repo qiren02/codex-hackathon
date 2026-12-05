@@ -11,12 +11,11 @@ import { FloorSurface, TableFurniture } from './Furniture'
 import { StaffPanel } from './StaffPanel'
 import { DecisionEvidence } from './DecisionEvidence'
 import type { StaffActionableEvent, StaffCommand } from './StaffPanel'
+import { footage, readReplayClock } from './replay'
+import type { ReplayClock } from './replay'
+import { oshxonaReplayCamera, overviewCamera, replayLayout } from './replay-layout'
 import './style.css'
 
-const footage = [
-  new URL('../assets/replay/VID_20261204_202702.mp4', import.meta.url).href,
-  new URL('../assets/replay/VID_20261204_202812.mp4', import.meta.url).href,
-]
 const supportsWebGL = !!document.createElement('canvas').getContext('webgl2')
 const tabs = ['Twin', 'Live Feed', 'Raw Data'] as const
 
@@ -32,7 +31,9 @@ type OperatorAttempt = {
   result: CommandResult | { status: 'pending' }
 }
 
-function FloorCamera({ version, target }: { version: number; target: [number, number, number] }) {
+function FloorCamera({ version, target, overview }: {
+  version: number; target: [number, number, number]; overview: [number, number, number]
+}) {
   const controls = useRef<ComponentRef<typeof OrbitControls>>(null)
   const [x, y, z] = target
   useLayoutEffect(() => {
@@ -41,9 +42,12 @@ function FloorCamera({ version, target }: { version: number; target: [number, nu
     const damping = orbit.enableDamping
     orbit.enableDamping = false
     orbit.update()
-    orbit.reset()
+    orbit.object.position.set(...overview)
+    orbit.target.set(0, 0, 0)
+    orbit.update()
+    orbit.saveState()
     orbit.enableDamping = damping
-  }, [version])
+  }, [version, overview])
   useLayoutEffect(() => {
     controls.current?.target.set(x, y, z)
     controls.current?.update()
@@ -55,6 +59,11 @@ function FloorCamera({ version, target }: { version: number; target: [number, nu
 function App() {
   const [tab, setTab] = useState<(typeof tabs)[number]>('Twin')
   const [clip, setClip] = useState(0)
+  const [replayClock, setReplayClock] = useState<ReplayClock | null>(null)
+  const [feedPlaying, setFeedPlaying] = useState(false)
+  const [sampleTime, setSampleTime] = useState(0)
+  const [mediaError, setMediaError] = useState('')
+  const videoRef = useRef<HTMLVideoElement>(null)
   const [labelLayer, setLabelLayer] = useState<HTMLDivElement | null>(null)
   const [view, dispatch] = useReducer(updateView, {
     ...initialView,
@@ -93,6 +102,8 @@ function App() {
         }
         if (controller.signal.aborted) return
         const snapshot = projectSnapshot(raw, venue)
+        // Heartbeats can advance the media clock without changing the domain revision.
+        setReplayClock(readReplayClock(raw, venue))
         if (sessionId !== raw.session_id) {
           if (sessionId) retired.add(sessionId)
           sessionId = raw.session_id
@@ -123,11 +134,13 @@ function App() {
     return () => { controller.abort(); clearTimeout(timer) }
   }, [])
   const snapshot = view.snapshot!
-  const tables = snapshot.tables ?? []
+  const isReplay = snapshot.raw?.mode === 'replay'
+  const oshxonaReplay = isReplay && snapshot.raw?.venue_id === 'venue_oshxona'
+  const cameraOverview = oshxonaReplay ? oshxonaReplayCamera : overviewCamera
+  const tables = replayLayout(snapshot.tables ?? [], snapshot.raw?.venue_id, isReplay)
   const room = snapshot.venue?.room ?? { width: 12, depth: 9 }
   const entrance = snapshot.venue?.entrance
   const labeledSession = snapshot.raw?.session_id
-  const isReplay = snapshot.raw?.mode === 'replay'
   useEffect(() => {
     if (!labeledSession) return
     const controller = new AbortController()
@@ -151,6 +164,53 @@ function App() {
     ? `Replay session · ${activeLabel ?? 'provenance unavailable'}`
     : apiBase && !snapshot.raw ? 'Waiting for shared state' : 'Simulated fixture'
   const fixtureLabel = !isReplay && activeLabel ? `Fixture session · ${activeLabel}` : null
+  const clock = replayClock?.sessionId === snapshot.sessionId ? replayClock : null
+  const sourceClip = isReplay
+    ? footage.find(item => item.replayId === clock?.replayId && clock.status !== 'unavailable')
+    : footage[clip]
+  const mediaTime = clock?.mediaTime ?? 0
+  const mediaRunning = feedPlaying && (!isReplay || (clock?.status === 'playing' && clock.mediaTime !== null))
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !sourceClip) return
+
+    function sync() {
+      if (!video) return
+      if (isReplay && feedPlaying && clock?.mediaTime != null && video.readyState >= 1) {
+        const nextTime = Math.min(clock.mediaTime, video.duration)
+        if (Number.isFinite(nextTime) && Math.abs(video.currentTime - nextTime) > (mediaRunning ? 0.55 : 0.03)) {
+          video.currentTime = nextTime
+        }
+        video.playbackRate = Math.max(0.0625, Math.min(16, clock.mediaRate))
+      } else if (!isReplay) {
+        video.playbackRate = 1
+      }
+      if (mediaRunning && video.paused && !video.ended) {
+        void video.play().catch(error => {
+          if (error.name !== 'AbortError') setMediaError('The browser could not play this clip.')
+        })
+      } else if (!mediaRunning && !video.paused) {
+        video.pause()
+      }
+    }
+
+    sync()
+    video.addEventListener('loadedmetadata', sync)
+    return () => video.removeEventListener('loadedmetadata', sync)
+  }, [clock, feedPlaying, isReplay, mediaRunning, sourceClip])
+  const toggleFeed = () => {
+    setMediaError('')
+    if (!isReplay && videoRef.current?.ended) videoRef.current.currentTime = 0
+    setFeedPlaying(playing => !playing)
+  }
+  const feedControl = (context: 'Twin' | 'Live Feed') => <button type="button"
+    onClick={toggleFeed} disabled={!sourceClip} aria-label={`${feedPlaying ? 'Pause' : 'Play'} ${context} feed`}>
+    {feedPlaying ? 'Pause feed' : 'Play feed'}
+  </button>
+  const feedStatus = mediaError || (isReplay
+    ? !sourceClip ? 'Matching clip unavailable' : clock?.status !== 'playing' ? `Replay feed · ${clock?.status ?? 'unavailable'}`
+      : clock.mediaTime == null ? 'Waiting for the first reported frame' : `Replay time ${mediaTime.toFixed(1)} s`
+    : `Sample video · ${sampleTime.toFixed(1)} s · separate from Twin state`)
   const staff = snapshot.staff ?? []
   const tasks = snapshot.tasks ?? []
   const tableNames = new Map(tables.map(table => [table.id, table.name]))
@@ -231,14 +291,27 @@ function App() {
       </nav>
     </aside>
     <main>
-      {tab === 'Live Feed' && <>
+      <section hidden={tab !== 'Live Feed'} aria-label="Live Feed">
         <h1>Live Feed</h1>
-        <p>Sample replay</p>
-        <label>Clip <select value={clip} onChange={event => setClip(Number(event.target.value))}>
-          {footage.map((name, index) => <option key={name} value={index}>Sample {index + 1}</option>)}
-        </select></label>
-        <video key={clip} src={footage[clip]} controls playsInline preload="metadata" />
-      </>}
+        <p>{isReplay ? 'Replay matched to the Twin session' : 'Sample replay'}</p>
+        {!isReplay && <label>Clip <select value={clip} onChange={event => {
+          setFeedPlaying(false)
+          setMediaError('')
+          setSampleTime(0)
+          setClip(Number(event.target.value))
+        }}>
+          {footage.map((item, index) => <option key={item.replayId} value={index}>Sample {index + 1}</option>)}
+        </select></label>}
+        {feedControl('Live Feed')}
+        <span className="feed-status">{feedStatus}</span>
+        {sourceClip && <video key={sourceClip.replayId} ref={videoRef} src={sourceClip.url}
+          controls={!isReplay} playsInline muted preload="metadata"
+          onPlay={() => { if (!isReplay) setFeedPlaying(true) }}
+          onPause={() => { if (!isReplay && videoRef.current?.readyState) setFeedPlaying(false) }}
+          onEnded={() => { if (!isReplay) setFeedPlaying(false) }}
+          onTimeUpdate={event => { if (!isReplay) setSampleTime(event.currentTarget.currentTime) }}
+          onError={() => setMediaError('This clip is unavailable.')} />}
+      </section>
       {tab === 'Raw Data' && <>
         <h1>Raw Data</h1>
         <p className="session-source">{sourceLabel} · Revision {snapshot.revision}</p>
@@ -279,15 +352,15 @@ function App() {
           <div>
             <section aria-label="Restaurant floor" className="floor" data-focus={view.entityId ?? 'overview'}>
               <div ref={setLabelLayer} className="table-label-layer" />
-              {labelLayer && (supportsWebGL ? <Canvas camera={{ position: [10, 11, 12], fov: 37 }}>
+              {labelLayer && (supportsWebGL ? <Canvas camera={{ position: cameraOverview, fov: oshxonaReplay ? 44 : 37 }}>
 
                 <color attach="background" args={['#142726']} />
                 <ambientLight intensity={1.6} />
                 <directionalLight position={[2, 8, 4]} intensity={2} />
-                <FloorCamera version={cameraVersion} target={target} />
+                <FloorCamera version={cameraVersion} target={target} overview={cameraOverview} />
                 <FloorSurface width={room.width} depth={room.depth} />
                 {entrance && <group position={[entrance.position.x - room.width / 2, 0, entrance.position.z - room.depth / 2]}>
-                  <Html portal={{ current: labelLayer }} center position={[0, 1.45, 0]} zIndexRange={[1, 0]}>
+                  <Html portal={{ current: labelLayer }} center position={[0, 2.4, 0]} zIndexRange={[1, 0]}>
                     <span className="table-label">Entrance</span>
                   </Html>
                 </group>}
@@ -296,14 +369,15 @@ function App() {
                   const width = table.width ?? (table.seats === 4 ? 2.3 : 1.55)
                   return <group key={table.id} position={[table.x, 0, table.z]} rotation={[0, table.rotation ?? 0, 0]}
                     onClick={event => { event.stopPropagation(); dispatch({ type: 'select', entityId: table.id, workId: null }) }}>
-                    <TableFurniture seats={table.seats} width={width} depth={table.depth ?? 1.18}
-                      selected={active} occupantCount={table.occupantCount} />
-                    <Html portal={{ current: labelLayer }} center position={[0, 1.2, 0]}
+                    <TableFurniture seats={table.displaySeats ?? table.seats} replayStyle={table.displaySeats != null} width={width} depth={table.depth ?? 1.18}
+                      selected={active} occupantCount={table.occupantCount} occupied={table.occupancy === 'Occupied'} />
+                    <Html portal={{ current: labelLayer }} center position={[0, 1.88, 0]}
                       zIndexRange={active ? [40, 31] : [30, 2]} style={{ pointerEvents: 'none' }}>
-                      <div className={`table-label ${active ? 'selected' : ''} ${table.occupancy === 'Unmonitored' ? 'unmonitored' : ''}`}>
-                        <strong>{table.name} <small>{table.seats} seats</small></strong>
-                        <span>{table.occupancy}</span>
-                        <span>{table.readiness}</span>
+                      <div className={`table-label anchored ${active ? 'selected' : ''} ${table.occupancy === 'Unmonitored' ? 'unmonitored' : ''}`}>
+                        <strong>{table.name} <small>{table.displaySeats != null ? `≈${table.displaySeats}` : table.seats} seats</small></strong>
+                        <span>{table.occupancy}{table.occupancy === 'Occupied' && table.occupantCount != null && ` · ${table.occupantCount}`}</span>
+                        {table.occupancy === 'Occupied' && table.occupantCount == null && <span>Count unknown</span>}
+                        {table.occupancy !== 'Unmonitored' && table.readiness !== 'Not assessed' && <span>{table.readiness}</span>}
                         {table.observationState && <span>{table.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</span>}
                         {table.clearingUnderway && <span>Assigned task · Clearing underway</span>}
                         {openGuestLocations.has(table.id) && <span>Guest assistance requested</span>}
@@ -314,13 +388,17 @@ function App() {
               </Canvas> : <div className="fallback"><h2>2D floor view</h2>{tables.map(table => <button key={table.id}
                 aria-pressed={view.entityId === table.id}
                 onClick={() => dispatch({ type: 'select', entityId: table.id, workId: null })}
-              >{table.name}, {table.seats} seats · {table.occupancy} · {table.readiness}
+              >{table.name}, {table.displaySeats != null ? `≈${table.displaySeats}` : table.seats} seats · {table.occupancy} · {table.readiness}
                 {table.observationState && <span> · {table.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</span>}
                 {table.clearingUnderway && <span> · Assigned task: Clearing underway</span>}
                 {openGuestLocations.has(table.id) && <span> · Guest assistance requested</span>}
                 {view.entityId === table.id && <strong className="selected-marker">Selected</strong>}
               </button>)}</div>)}
               <button className="home" onClick={home}>Home</button>
+              <div className="twin-playback">
+                {feedControl('Twin')}
+                <span className="feed-status">{feedStatus}</span>
+              </div>
               <span className="floor-note">Drag to rotate · Right-drag to pan · Scroll to zoom</span>
             </section>
             <section className="ask" aria-label="Ask the agent">
@@ -379,7 +457,7 @@ function App() {
                   <DecisionEvidence key={`${snapshot.sessionId}/${id}`} id={id} tableNames={tableNames} />)}
               </div>}
               {!citedEvidence.length && selected?.evidenceCrop && <img className="crop" src={apiBase + selected.evidenceCrop} alt={`Evidence for ${selected.name}`} />}
-              {selected && <p>{selected.seats} seats · {selected.occupancy} · {selected.readiness}</p>}
+              {selected && <p>{selected.displaySeats != null ? `Approx. ${selected.displaySeats}` : selected.seats} seats · {selected.occupancy} · {selected.readiness}</p>}
               {selected?.observationState && <p>{selected.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</p>}
               {selected?.clearingUnderway && <p>Assigned task · Clearing underway</p>}
               {selected?.lastReliable != null && <p>Last reliable observation at {selected.lastReliable.toFixed(1)} s</p>}

@@ -6,6 +6,7 @@ export type VenueLayout = {
   venue_id: string
   name: string
   room: { width: number; depth: number }
+  camera?: { replays?: { replay_id: string; time_scale: number; usable_until_s?: number | null }[] }
   entrance?: { entity_id: string; position: { x: number; z: number } }
   tables: {
     table_id: string
@@ -34,7 +35,7 @@ export type Snapshot = {
   footage_kind: string
   replay_id?: string | null
   video_time_s: number
-  feed?: { status: string; last_new_frame_video_s?: number | null }
+  feed?: { status: string; last_new_frame_video_s?: number | null; playback_speed?: number }
   agent?: { status: string; detail?: string | null }
   dispatch_hold: { hold: boolean; reason?: string | null }
   waiting_parties: { size: number; status: string }[]

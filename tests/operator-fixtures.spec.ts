@@ -408,7 +408,7 @@ test('table selection lists ranked, held, and committed work without choosing a 
 
   state = r1
   const floor = page.getByRole('region', { name: 'Restaurant floor' })
-  await expect(floor.getByRole('button', { name: /T2, 4 seats · Occupied/ })).toBeVisible()
+  await expect(floor.getByRole('button', { name: /T2, (?:≈8|4) seats · Occupied/ })).toBeVisible()
   await expect(floor.getByRole('button', { name: /Unmonitored/ })).toHaveCount(3)
 })
 
@@ -538,4 +538,41 @@ test('an unbroken replay label wraps inside a 390 pixel viewport', async ({ page
   } }))
   await expect(page.getByText(`Replay session · ${label}`, { exact: true })).toBeVisible()
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+})
+
+test('Twin and Live Feed share the matching corrected replay clock across tabs', async ({ page }) => {
+  const camera = {
+    replays: [{ replay_id: 'oshxona_202812', time_scale: 1.4, usable_until_s: 24.25 }],
+  }
+  let state: Snapshot = { ...r1, replay_id: 'oshxona_202812', feed: {
+    status: 'playing', last_new_frame_video_s: 7, playback_speed: 1,
+  } }
+  await page.route('**/contract-api/**', route => {
+    switch (new URL(route.request().url()).pathname) {
+      case '/contract-api/state': return route.fulfill({ json: state })
+      case '/contract-api/venue': return route.fulfill({ json: { ...venue, camera } })
+      case '/contract-api/events': return route.fulfill({ json: { events: [] } })
+      default: return route.fulfill({ status: 404, json: {} })
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Play Twin feed' }).click()
+  const video = page.locator('video')
+  await expect(video).toHaveAttribute('src', /VID_20261204_202812/)
+  await expect(page.getByRole('region', { name: 'Restaurant floor' }).getByText('≈8 seats', { exact: true })).toBeVisible()
+  await expect.poll(() => video.evaluate(player => player.currentTime)).toBeGreaterThanOrEqual(5)
+  await expect.poll(() => video.evaluate(player => player.playbackRate)).toBeCloseTo(1 / 1.4)
+  await video.evaluate(player => { player.dataset.samePlayer = 'yes' })
+  await page.getByRole('button', { name: 'Live Feed' }).click()
+  await expect(video).toBeVisible()
+  await expect(video).toHaveAttribute('data-same-player', 'yes')
+
+  state = { ...state, feed: { ...state.feed!, last_new_frame_video_s: 14 } }
+  await expect.poll(() => video.evaluate(player => player.currentTime)).toBeGreaterThanOrEqual(10)
+  await page.getByRole('button', { name: 'Pause Live Feed feed' }).click()
+  await expect.poll(() => video.evaluate(player => player.paused)).toBe(true)
+  const pausedAt = await video.evaluate(player => player.currentTime)
+  state = { ...state, feed: { ...state.feed!, last_new_frame_video_s: 21 } }
+  await expect(page.getByRole('region', { name: 'Live Feed', exact: true }).getByText('Replay time 15.0 s')).toBeVisible()
+  expect(await video.evaluate(player => player.currentTime)).toBeCloseTo(pausedAt, 0)
 })
