@@ -1,13 +1,13 @@
 {
-  "venue_id": "venue_oshxona",
-  "name": "Oshxona (Uzbek)",
+  "venue_id": "venue_xynese",
+  "name": "Xynese (Uzbek)",
   "version": 5,
   "units": "m",
   "up_axis": "y",
   "room": {"width": 6.0, "depth": 12.0},
   "entrance": {"entity_id": "ent_main", "position": {"x": 1.5, "z": 0.5}},
   "camera": {
-    "camera_id": "cam_oshxona_1",
+    "camera_id": "cam_xynese_1",
     "frame_width": 1272,
     "frame_height": 720,
     "footage_kind": "real",
@@ -22,7 +22,7 @@
     ],
     "replays": [
       {
-        "replay_id": "oshxona_202812",
+        "replay_id": "xynese_202812",
         "segment_id": "seg_1",
         "clip": "assets/replay/VID_20261204_202812.mp4",
         "time_scale": 1.4,
@@ -30,7 +30,7 @@
         "source_clock_start": "2026-09-21T12:35:16"
       },
       {
-        "replay_id": "oshxona_202702",
+        "replay_id": "xynese_202702",
         "segment_id": "seg_1",
         "clip": "assets/replay/VID_20261204_202702.mp4",
         "time_scale": 1.0,

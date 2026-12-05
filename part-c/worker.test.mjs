@@ -21,7 +21,7 @@ function timedFixture({ sessionId = 'ses_fixture_1', clock = () => wallTime, ttl
     event_id: 'evt_0000000000000001',
     type: 'likely_departure',
     session_id: sessionId,
-    venue_id: 'venue_oshxona',
+    venue_id: 'venue_xynese',
     segment_id: 'seg_1',
     received_at: new Date(clock()).toISOString(),
     video_time_s: 30,

@@ -44,25 +44,36 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) in additio
 
 The backend stores local state and evidence under `.floormind/`. If port 5173 is busy, free it before starting the connected frontend. The backend already allows that browser address.
 
-## Run an Oshxona replay
+## Run an XYNESE replay
 
 Keep the connected backend and frontend running. Install the extra vision packages once, then start a clip from Terminal 3.
 
 ```sh
 uv pip install -r requirements-vision.txt
-uv run --no-sync python -m floormind.replay oshxona_202702
+uv run --no-sync python -m floormind.replay xynese_202702
 ```
 
 The first replay may download model weights. If you already have the weights, add `--weights /absolute/path/to/yolo26s.pt`. The worker uses the CPU by default.
 
 | Clip in **Live Feed** | Backend replay ID |
 | --- | --- |
-| Sample 1 | `oshxona_202702` |
-| Sample 2 | `oshxona_202812` |
+| Sample 1 | `xynese_202702` |
+| Sample 2 | `xynese_202812` |
 
-To switch clips, stop the current worker with Ctrl+C if it is still running, then rerun the replay command with the other ID. Each replay starts a new backend session. Select the corresponding sample in the browser. The browser player and backend replay have independent playback positions.
+To switch clips, stop the current worker with Ctrl+C if it is still running, then rerun the replay command with the other ID. Each replay starts a new backend session. Twin and Live Feed use the clip and clock from the active replay session. Click **Play feed** in either view.
 
 Open **Twin** during replay and select T2, the monitored foreground table, to see its occupancy and evidence crop. The other tables stay unknown. Readiness is off for these clips. See the [Part A evaluation guide](docs/part-a-evaluation.md) for replay timing and evidence checks.
+
+To enable **Reset replay**, run the demo-only API with a dedicated SQLite database. Keep it on localhost. Use the normal replay command above to choose the first clip. After it ends, **Play feed** starts it from the beginning and keeps history. **Reset replay** clears the database before a new run. The worker uses the current playback speed. Set `FLOORMIND_DEMO_WEIGHTS` for local weights, `FLOORMIND_DEMO_CLIP_ROOT` if the playable clips are outside the checkout, and `FLOORMIND_DEMO_API` if you change the API port.
+
+```sh
+FLOORMIND_DEMO_DB=.floormind/replay-demo.sqlite3 \
+  uv run --no-sync uvicorn --factory floormind.api:create_demo_app --host 127.0.0.1 --port 8000
+```
+
+Cyan dots are approximate movement tracks exported from the clips. Regenerate them with `uv run --no-sync python -m evals.export_replay_tracks --weights yolo26s.pt`. The dots do not establish a table count or change decisions. The player covers the camera’s original label with XYNESE. The original files remain the sources for evidence. Start a fresh session with the XYNESE replay IDs when updating a rehearsal database.
+
+Use **Staff tasks** in the dedicated replay demo to open the labeled staff drill when there are no camera-based assignments. The drill shows other tables occupied and sends Aisha an actionable readiness check for T2. Staff can acknowledge it and report the check. This is a simulated departure and decision. Select **Return to CCTV** to replay the camera footage again.
 
 ## Run the checks
 

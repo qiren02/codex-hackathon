@@ -179,7 +179,7 @@ def test_t1_cannot_assign_after_expiry_or_invalidation(evaluation, blocker):
                             video_time_s=8, frame_index=240, playback="ended", playback_speed=1)
         else:
             returned = {"evidence_id": "evd_ffffffffffffffff", "table_id": table, "video_time_s": 9,
-                        "frame_index": 270, "camera_id": "cam_oshxona_1", "segment_id": "seg_1", "source_kind": "fixture_script"}
+                        "frame_index": 270, "camera_id": "cam_xynese_1", "segment_id": "seg_1", "source_kind": "fixture_script"}
             files = render_evidence(evaluation.evidence_root, "t1-return", session, evaluation.get("/venue"), returned)
             evaluation.post("/evidence", session_id=session, **FIXTURE, **returned, files=files)
             evaluation.post("/observations", session_id=session, **FIXTURE, kind="likely_departure_invalidated",
@@ -210,18 +210,18 @@ def test_t1_cannot_assign_after_expiry_or_invalidation(evaluation, blocker):
 
 
 def test_replay_new_session_resets_state_and_rejects_old_session_inputs(evaluation):
-    base = {"venue_id": "venue_oshxona", "mode": "replay", "label": "Part A evaluation", "initial_dispatch_hold": True}
-    r1 = evaluation.post("/sessions", expected_status=201, replay_id="oshxona_202812", **base)["session_id"]
+    base = {"venue_id": "venue_xynese", "mode": "replay", "label": "Part A evaluation", "initial_dispatch_hold": True}
+    r1 = evaluation.post("/sessions", expected_status=201, replay_id="xynese_202812", **base)["session_id"]
     layout = evaluation.get("/venue")
     assert layout["camera"]["readiness_mode"] == "off"
     sample = {"kind": "table_observation", "table_id": "tbl_02", "occupancy": "vacant", "readiness": "ready",
               "occupant_count": 0, "reason": "tabletop_clear", "confidence": 0.95, "video_time_s": 10, "frame_index": 300}
     evaluation.post("/observations", session_id=r1, **OBSERVED, **sample)
     assert by_table(evaluation.get("/state"), "tbl_02")["readiness"] == "unknown"
-    r1b = evaluation.post("/sessions", expected_status=201, replay_id="oshxona_202702", **base)["session_id"]
+    r1b = evaluation.post("/sessions", expected_status=201, replay_id="xynese_202702", **base)["session_id"]
     state = evaluation.get("/state")
     assert r1b != r1 and evaluation.get("/venue") == layout
-    assert (state["session_id"], state["replay_id"], state["video_time_s"]) == (r1b, "oshxona_202702", 0)
+    assert (state["session_id"], state["replay_id"], state["video_time_s"]) == (r1b, "xynese_202702", 0)
     assert all(table["occupancy"] == "unknown" and table["evidence_id"] is None for table in state["tables"])
     assert evaluation.post("/observations", expected_status=409, session_id=r1, **OBSERVED, **sample)["error"] == "wrong_session"
     assert evaluation.client.get("/events", params={"session_id": r1}).status_code == 409
@@ -249,7 +249,7 @@ def test_v08_snapshot_examples_match_layout_and_resolve_links():
     layout = json.loads(re.search(r"```json\n(.*?)\n```", document.split("## 4.")[1], re.S)[1])
     examples = document.split("### Snapshot examples", 1)[1].split("### Events", 1)[0]
     replay, replay_evidence, fixture, fixture_evidence = map(json.loads, re.findall(r"```json\n(.*?)\n```", examples, re.S))
-    assert (replay["mode"], replay["replay_id"], fixture["mode"], fixture["replay_id"]) == ("replay", "oshxona_202812", "fixture", None)
+    assert (replay["mode"], replay["replay_id"], fixture["mode"], fixture["replay_id"]) == ("replay", "xynese_202812", "fixture", None)
     for snapshot, resources in ((replay, [replay_evidence]), (fixture, fixture_evidence)):
         fields = ("table_id", "capacity", "monitored")
         assert [tuple(table[field] for field in fields) for table in snapshot["tables"]] == [

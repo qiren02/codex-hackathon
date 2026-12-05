@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 const venue = {
-  venue_id: 'venue_oshxona',
+  venue_id: 'venue_xynese',
   tables: [2, 4, 4, 2].map((capacity, i) => ({table_id: `tbl_0${i + 1}`, label: `T${i + 1}`, capacity})),
 };
 const activeTask = task => ['assigned', 'acknowledged', 'reported_done'].includes(task.status);
@@ -38,7 +38,7 @@ export function createFixture({clock = Date.now} = {}) {
     const proof = evidence.get(id);
     const age = state.video_time_s - proof?.video_time_s;
     return table && proof?.table_id === table.table_id && proof.segment_id === state.segment_id
-      && proof.camera_id === 'cam_oshxona_1'
+      && proof.camera_id === 'cam_xynese_1'
       && (!proof.held && !proof.blocked) && age >= 0 && age <= 15 && state.feed.status === 'playing';
   }
   const tableCurrent = table => table && !table.stale

@@ -7,7 +7,7 @@ test.skip(!process.env.FLOORMIND_TEST_CONTRACT, 'Run with npm run test:contract'
 test('connected UI waits for ranked and committed snapshots and drops a retired session', async ({ page }) => {
   const venue = contractExample('## 4. Venue layout files') as VenueLayout
   const raw = contractExample('**F1 — fixture contextual operations:**') as Snapshot
-  const replay = contractExample('**R1 — real Oshxona replay') as Snapshot
+  const replay = contractExample('**R1 — real Xynese replay') as Snapshot
   const before: Snapshot = {
     ...raw, revision: 1, tasks: [], waiting_parties: [],
     dispatch_hold: { hold: true, reason: 'Start of shift hold' },
@@ -164,6 +164,7 @@ test('retry waits for an accepted post-failure poll and keeps keyboard focus pen
   let finishRetry: (() => Promise<void>) | undefined
   await page.route('**/contract-api/**', async route => {
     const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
+    if (path === '/demo/replay') return route.fulfill({ json: { reset_enabled: false } })
     if (path === '/events') return route.fulfill({ json: { events: [] } })
     if (path === '/venue') return route.fulfill({ json: venue })
     if (path === '/state') {

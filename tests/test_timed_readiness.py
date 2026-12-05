@@ -53,7 +53,7 @@ REPLAY_TABLE = "tbl_02"
 
 
 def prepare_replay_cue(service, *, timings=None):
-    service.start(mode="replay", replay_id="oshxona_202812", initial_dispatch_hold=False)
+    service.start(mode="replay", replay_id="xynese_202812", initial_dispatch_hold=False)
     service.write("/staff/checkins", staff_id=STAFF, name="Aisha", role="server", status="in")
     occupied = service.evidence(REPLAY_TABLE, 5, source_kind="camera_real")
     source = {"actor": "perception", "provenance": "observed", "table_id": REPLAY_TABLE}
@@ -473,7 +473,7 @@ def test_physical_resolution_cannot_commit_after_feed_freezes(tmp_path, wall_clo
             wall_clock.advance(2)
             return []
 
-    layout_file = Path(__file__).resolve().parents[1] / "venues" / "venue_oshxona.json"
+    layout_file = Path(__file__).resolve().parents[1] / "venues" / "venue_xynese.json"
     layout = json.loads(layout_file.read_text())
     layout["camera"]["readiness_mode"] = "detect"
     (tmp_path / layout_file.name).write_text(json.dumps(layout))
@@ -539,7 +539,7 @@ def test_readiness_off_preserves_known_tabletop_obstruction(tmp_path, wall_clock
                      operation_policy=AllowReadinessPolicy())
     with TestClient(app) as client:
         service = Service(client, root)
-        service.start(mode="replay", replay_id="oshxona_202812", initial_dispatch_hold=False)
+        service.start(mode="replay", replay_id="xynese_202812", initial_dispatch_hold=False)
         service.write("/staff/checkins", staff_id=STAFF, name="Aisha", role="server", status="in")
         observation = {"actor": "perception", "provenance": "observed", "kind": "table_observation",
                        "table_id": REPLAY_TABLE, "occupancy": "vacant", "occupant_count": 0,

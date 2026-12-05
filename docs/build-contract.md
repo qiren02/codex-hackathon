@@ -44,7 +44,7 @@ Source specs: [Part A](04-part-a-perception-spec.md), [Part B](semantic-twin-spe
 
 ## Shared checks
 
-- **R1 and R1b:** Replay Oshxona clips `202812` and `202702` in separate sessions with the same venue, camera and table IDs. Verify observable table mappings against the reference. Match the table, camera and source time in replay evidence and label coverage gaps. Neither clip establishes a full departure or verified readiness.
+- **R1 and R1b:** Replay Xynese clips `202812` and `202702` in separate sessions with the same venue, camera and table IDs. Verify observable table mappings against the reference. Match the table, camera and source time in replay evidence and label coverage gaps. Neither clip establishes a full departure or verified readiness.
 - **F1 and F1b:** Keep both clearing candidates pending while dispatch is held. Compare a party-of-four arrival with and without a suitable ready alternative. Release dispatch and display the policy-authorized commit or explicit hold. Free another eligible server and verify pending work can change without reassigning acknowledged work.
 - **T1:** Run an actionable readiness check and a matched wait case with zero new actionable tasks. For qualifying footage, measure wall-clock physical onset to the first actionable staff control. The delivery target is about three seconds. Report fixture cue-to-delivery timing separately and leave real triggering and paired human comparisons unverified until measured. Apply the separate assignment deadline from v0.8.
 - **O1:** Show C's supplied coverage, constraints and recommendations with the evidence and limits. Keep business calculations upstream.
