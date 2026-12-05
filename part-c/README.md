@@ -19,7 +19,7 @@ For the T1 staff surface on a host that permits a localhost listener:
 node part-c/fixture/viewer.mjs
 ```
 
-Open the printed local URL and follow the terminal prompts. Match the first actionable render timestamp in **Run evidence** or the browser console to the terminal cue, inference and assignment record by session, incident and task ID. Calculate wall time from fixture cue to browser render and report that alongside the three-second goal. The absolute assignment deadline is a separate check.
+Open the printed local URL and follow the terminal prompts. **Run evidence** displays the first actionable render. The terminal records the matching cue, inference, assignment and browser render timestamps with their session, incident and task IDs. The record reports the three-second delivery goal and the assignment deadline separately.
 
 ## Connect the worker to Part A
 
@@ -29,7 +29,7 @@ FLOORMIND_APPROVED_MODEL_ADAPTER=/absolute/path/to/team-approved-model.mjs \
 node part-c/run.mjs
 ```
 
-Set the adapter path to a local module exporting `createModel({model})`. It returns a model with `choose(input)`, returning `{choice, reason}` or `{refusal}`. The requested model is `gpt-6-luna`. The worker supplies the allowed choices and evaluated facts. The timed input includes an abort signal, absolute expiry and whitelisted evidence metadata. An approved adapter may use those references to fetch only a permitted bounded crop through the state service. Keep raw footage, API keys and filesystem paths out of inference inputs, logs and source control.
+Set the adapter path to a local module exporting `createModel({model})`. It returns a model with `choose(input)`, returning `{choice, reason}` or `{refusal}`. The requested model is `gpt-6-luna`. The worker supplies the allowed choices and evaluated facts. The timed input includes an abort signal, absolute expiry and whitelisted evidence metadata. An approved adapter may use those references to fetch only a permitted bounded crop through the state service. Keep raw footage, API keys and filesystem paths out of inference inputs, logs and source control. Run a single worker for the Part A service. A restart replays its session history and uses persisted decisions and stable command IDs to reconcile writes.
 
 Run the approved adapter against the labeled fixture input separately:
 

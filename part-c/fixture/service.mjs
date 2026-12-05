@@ -53,12 +53,24 @@ export function createFixture({clock = Date.now} = {}) {
 
   const ok = (body = {}) => [200, body];
   const rejected = (...reasons) => [422, {error: 'rejected', reasons}];
+  function cancelTimedCandidate(incident) {
+    for (const candidate of state.candidates) {
+      if (candidate.incident_id === incident.incident_id && candidate.task_type === 'readiness_check'
+          && candidate.status === 'pending') {
+        candidate.status = 'cancelled';
+        candidate.hold_reason = incident.invalidation_reason ?? incident.status;
+        relevantChange('candidate_rev');
+        emit('candidate_cancelled', candidate, 'system');
+      }
+    }
+  }
   function expireIncidents() {
     for (const incident of state.incidents) {
       if (incident.status === 'open' && clock() >= Date.parse(incident.expires_at)) {
         incident.status = 'expired';
         state.revision++;
         emit('incident_expired', incident, 'system');
+        cancelTimedCandidate(incident);
       }
     }
   }
@@ -164,6 +176,7 @@ export function createFixture({clock = Date.now} = {}) {
       incident.status = 'invalidated';
       incident.invalidation_reason = body.reason;
       emit(kind, {...incident, reason: body.reason});
+      cancelTimedCandidate(incident);
       response = ok({incident_id: incident.incident_id});
     } else if (kind === 'table_observation') {
       const changed = table.occupancy !== body.occupancy || table.readiness !== body.readiness;
@@ -180,6 +193,7 @@ export function createFixture({clock = Date.now} = {}) {
           incident.status = 'invalidated';
           incident.invalidation_reason = table.stale ? 'view_blocked' : 'table_facts_changed';
           emit('likely_departure_invalidated', incident, 'system');
+          cancelTimedCandidate(incident);
         }
       }
       for (const candidate of state.candidates.filter(item => item.table_id === table_id
@@ -352,7 +366,8 @@ export function createFixture({clock = Date.now} = {}) {
         || !body.checked_evidence_ids.every(id => evidenceCurrent(id, table))) return rejected('invalid_verification');
       candidate.verification = {...body, provenance: 'simulation'};
       emit('candidate_verification_recorded', {candidate_id: candidate.candidate_id, ...candidate.verification});
-      return ok();
+      return ok({candidate_id: candidate.candidate_id, verification_id: body.verification_id,
+        verdict: body.verdict, origin: body.origin, provenance: 'simulation'});
     }
     const taskRoute = path.match(/^\/tasks\/([^/]+)\/(ack|report-done|resolve|unresolve)$/);
     if (taskRoute) {
@@ -390,7 +405,7 @@ export function createFixture({clock = Date.now} = {}) {
         if (task.task_type === 'clear_table') task.status = outcome;
         emit(task.task_type === 'readiness_check' ? 'task_outcome_updated' : `task_${outcome}`, task, 'agent');
       }
-      return ok({task_id: task.task_id, status: task.status});
+      return ok({task_id: task.task_id, status: task.status, physical_outcome: task.physical_outcome});
     }
     if (path === '/owner/summary') {
       state.owner_summary = {...body, provenance: 'simulation'};
@@ -457,7 +472,7 @@ export function createFixture({clock = Date.now} = {}) {
   return {fetch: fetchFixture};
 }
 
-export async function startFixture({clock, port = 0, page} = {}) {
+export async function startFixture({clock, port = 0, page, onRender} = {}) {
   const fixture = createFixture({clock});
   const server = createServer(async (request, response) => {
     try {
@@ -473,6 +488,13 @@ export async function startFixture({clock, port = 0, page} = {}) {
       }
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
+      if (onRender && request.method === 'POST' && request.url === '/fixture/render') {
+        const render = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        onRender(render);
+        response.writeHead(204);
+        response.end();
+        return;
+      }
       const result = await fixture.fetch(`http://fixture.local${request.url}`, {
         method: request.method, body: chunks.length ? Buffer.concat(chunks) : undefined,
       });

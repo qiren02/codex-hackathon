@@ -9,7 +9,11 @@ import { startTimedWorld, readHistory } from './timed-world.mjs';
 import { timedMeasurement } from './timing.mjs';
 
 const page = await readFile(new URL('view.html', import.meta.url), 'utf8');
-const server = await startFixture({page, port: Number(process.env.FLOORMIND_FIXTURE_PORT ?? 0)});
+const renders = [];
+const server = await startFixture({
+  page, port: Number(process.env.FLOORMIND_FIXTURE_PORT ?? 0),
+  onRender: record => { if (record?.mode === 'fixture_browser') renders.push(record); },
+});
 const client = new StateClient(server.url);
 const worker = new OperationsWorker({
   client, model: scriptedModel(() => ({choice: 'check_readiness', reason: 'Check table readiness after a likely departure.'})),
@@ -25,8 +29,8 @@ try {
   await worker.idle();
   const state = await client.state();
   const events = await readHistory(client, state.session_id);
-  console.log(JSON.stringify(timedMeasurement(state, events)));
-  await dialogue.question('Capture floormind_first_actionable from the browser console. Press Enter to close. ');
+  await dialogue.question('Wait for First actionable render in Run evidence. Press Enter to record the result and close. ');
+  console.log(JSON.stringify(timedMeasurement(state, events, renders)));
 } finally {
   dialogue.close();
   await server.close();
