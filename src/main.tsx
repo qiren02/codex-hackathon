@@ -27,6 +27,7 @@ type OperatorAttempt = {
   label: string
   startedRevision: number
   submit: (session: string, commandId: string) => Promise<CommandResult>
+  retryAfterPoll?: number
   needsRefresh?: boolean
   result: CommandResult | { status: 'pending' }
 }
@@ -69,6 +70,7 @@ function App() {
   const [refreshVersion, setRefreshVersion] = useState(0)
   const [commands, setCommands] = useState<Record<string, OperatorAttempt>>({})
   const inFlight = useRef(new Set<string>())
+  const pollSequence = useRef(0)
   const [evidence, setEvidence] = useState<{ session: string; record: Evidence } | null>(null)
 
   useEffect(() => {
@@ -77,11 +79,13 @@ function App() {
     let timer: ReturnType<typeof setTimeout>
     let venue: VenueLayout | undefined
     let sessionId: string | undefined
+    let acceptedRevision = -1
     const retired = new Set<string>()
     const poll = async () => {
+      const sequence = ++pollSequence.current
       try {
         const raw = await readSnapshot(controller.signal)
-        if (retired.has(raw.session_id)) return
+        if (retired.has(raw.session_id) || (sessionId === raw.session_id && raw.revision < acceptedRevision)) return
         if (!venue || venue.venue_id !== raw.venue_id || sessionId !== raw.session_id) {
           venue = await readShared<VenueLayout>('/venue', controller.signal)
           if (venue.venue_id !== raw.venue_id) throw new Error('The venue changed while state was loading.')
@@ -98,8 +102,10 @@ function App() {
         } else {
           dispatch({ type: 'snapshot', snapshot })
         }
+        acceptedRevision = raw.revision
         setCommands(previous => {
-          const refreshed = Object.values(previous).filter(attempt => attempt.session === raw.session_id && attempt.needsRefresh)
+          const refreshed = Object.values(previous).filter(attempt => attempt.session === raw.session_id &&
+            attempt.needsRefresh && sequence > (attempt.retryAfterPoll ?? 0))
           if (!refreshed.length) return previous
           return { ...previous, ...Object.fromEntries(refreshed.map(attempt =>
             [attempt.action, { ...attempt, needsRefresh: false }])) }
@@ -144,8 +150,9 @@ function App() {
     setCommands(previous => ({ ...previous, [action]: { ...attempt, result: { status: 'pending' }, needsRefresh: false } }))
     const result = await attempt.submit(session, id)
     inFlight.current.delete(key)
+    const retryAfterPoll = result.status === 'unconfirmed' ? pollSequence.current : undefined
     setCommands(previous => previous[action]?.id === id
-      ? { ...previous, [action]: { ...attempt, result, needsRefresh: result.status === 'unconfirmed' } } : previous)
+      ? { ...previous, [action]: { ...attempt, result, retryAfterPoll, needsRefresh: retryAfterPoll != null } } : previous)
   }
   function runCommand(action: string, label: string, submit: OperatorAttempt['submit']) {
     if (!snapshot.raw || connectionError || isOperatorLocked(action)) return
@@ -157,6 +164,7 @@ function App() {
   const selected = tables.find(table => table.id === view.entityId)
   const decision = snapshot.ranking?.find(work => work.id === view.workId) ?? snapshot.unranked?.find(work => work.id === view.workId)
   const selectedTask = tasks.find(task => task.id === view.taskId)
+  const citedEvidence = selectedTask?.evidenceIds ?? decision?.evidenceIds ?? []
   const evidenceId = selected?.evidenceId
   const tableId = selected?.id
   const evidenceSession = snapshot.sessionId
@@ -224,8 +232,12 @@ function App() {
               <div key={attempt.action}>
                 <p role="status">{attempt.label} · {attempt.result.status}
                   {'reason' in attempt.result ? ` · ${attempt.result.reason}` : ''}</p>
-                {attempt.result.status === 'unconfirmed' && <button disabled={!!attempt.needsRefresh || !!connectionError}
-                  onClick={() => void submitCommand(attempt)}>Retry {attempt.label.toLowerCase()}</button>}
+                {(attempt.result.status === 'unconfirmed' ||
+                  (attempt.result.status === 'pending' && attempt.retryAfterPoll != null)) && <button
+                  aria-disabled={attempt.result.status === 'pending' || !!attempt.needsRefresh || !!connectionError}
+                  onClick={() => {
+                    if (attempt.result.status === 'unconfirmed' && !attempt.needsRefresh && !connectionError) void submitCommand(attempt)
+                  }}>Retry {attempt.label.toLowerCase()}</button>}
               </div>)}
           </div>
         </header>
@@ -269,6 +281,7 @@ function App() {
               >{table.name}, {table.seats} seats · {table.occupancy} · {table.readiness}
                 {table.observationState && <span> · {table.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</span>}
                 {table.clearingUnderway && <span> · Assigned task: Clearing underway</span>}
+                {openGuestLocations.has(table.id) && <span> · Guest assistance requested</span>}
                 {view.entityId === table.id && <strong className="selected-marker">Selected</strong>}
               </button>)}</div>)}
               <button className="home" onClick={home}>Home</button>
@@ -347,9 +360,9 @@ function App() {
                 {selectedTask.physicalOutcome && <p>Physical outcome: {selectedTask.physicalOutcome.status.replaceAll('_', ' ')}
                   {selectedTask.physicalOutcome.provenance === 'simulation' && ' · simulated'}</p>}
               </>}
-              {!!decision?.evidenceIds?.length && <div className="decision-evidence">
-                <p>Decision evidence: {decision.evidenceIds.join(', ')}</p>
-                {[...new Set(decision.evidenceIds)].map(id =>
+              {!!citedEvidence.length && <div className="decision-evidence">
+                <p>{selectedTask ? 'Task' : 'Decision'} evidence: {citedEvidence.join(', ')}</p>
+                {[...new Set(citedEvidence)].map(id =>
                   <DecisionEvidence key={`${snapshot.sessionId}/${id}`} id={id} tableNames={tableNames} />)}
               </div>}
               {decision && !decision.verification && <p>Independent verification not run.</p>}

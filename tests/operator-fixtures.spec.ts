@@ -377,6 +377,7 @@ test('table selection lists ranked, held, and committed work without choosing a 
   const held = { ...onT2, candidate_id: 'cnd_04', task_type: 'readiness_check', hold_reason: 'Waiting for fresh evidence' }
   let state: FixtureState = {
     ...f1,
+    guest_requests: [{ table_id: 'tbl_02', status: 'open' }],
     candidates: [...f1.candidates, onT2, held],
     ranking: { ...f1.ranking!, candidate_ids: [...f1.ranking!.candidate_ids, onT2.candidate_id],
       items: [...f1.ranking!.items, { candidate_id: onT2.candidate_id, reason: onT2.reason, rank: 2, evidence_ids: [] }] },
@@ -384,11 +385,15 @@ test('table selection lists ranked, held, and committed work without choosing a 
   await connect(page, () => state)
   await page.getByRole('region', { name: 'Restaurant floor' }).getByRole('button', { name: /T2, 4 seats/ }).click()
   const details = page.getByRole('region', { name: 'Details' })
+  await expect(page.getByRole('region', { name: 'Restaurant floor' })
+    .getByRole('button', { name: /T2.*Guest assistance requested/ })).toBeVisible()
   await expect(details.getByRole('button', { name: /Assist guests at T2/ })).toBeVisible()
   await expect(details.getByRole('button', { name: /Waiting for fresh evidence/ })).toBeVisible()
   await details.getByRole('button', { name: 'clear table · acknowledged' }).click()
   await expect(details.getByText('clear table · acknowledged', { exact: true })).toBeVisible()
   await expect(details.getByText('Assigned to Aisha', { exact: true })).toBeVisible()
+  await expect(details.getByText(`Task evidence: ${f1.tasks[0].evidence_ids.join(', ')}`)).toBeVisible()
+  await expect(details.getByRole('img', { name: /Cited crop for/ }).first()).toBeVisible()
 
   state = { ...state, revision: state.revision + 1, tasks: state.tasks.map(task => ({
     ...task, status: 'resolved', physical_outcome: { status: 'resolved', provenance: 'simulation' },
@@ -418,4 +423,27 @@ test('an incomplete newer snapshot preserves the accepted view until a full refr
   await expect(queue.getByText('Agent status · unavailable · Model connection lost')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Follow priority' })).toBeEnabled()
   await expect(page.getByText('Shared state refresh failed.', { exact: false })).toHaveCount(0)
+})
+
+test('malformed dispatch and task fields preserve the last accepted floor', async ({ page }) => {
+  let state: unknown = f1
+  await connect(page, () => state)
+  const floor = page.getByRole('region', { name: 'Restaurant floor' })
+  const refreshError = page.getByText('Shared state refresh failed.', { exact: false })
+  await page.getByRole('button', { name: 'Staff tasks' }).click()
+  await expect(page.getByText('Assigned to Aisha')).toBeVisible()
+
+  const invalidRows = [
+    { dispatch_hold: { hold: true, reason: { invalid: true } } },
+    { tasks: f1.tasks.map(task => ({ ...task, task_type: 'unsupported' })) },
+  ]
+  for (const [index, fields] of invalidRows.entries()) {
+    const valid = { ...f1, revision: f1.revision + index + 1 }
+    state = { ...valid, ...fields }
+    await expect(refreshError).toBeVisible()
+    await expect(floor).toBeVisible()
+    await expect(page.getByText('Assigned to Aisha')).toBeVisible()
+    state = valid
+    await expect(refreshError).toHaveCount(0)
+  }
 })

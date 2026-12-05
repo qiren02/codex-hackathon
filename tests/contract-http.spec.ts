@@ -151,3 +151,49 @@ test('an unconfirmed check-in leaves dispatch available and preserves the retry 
   await expect.poll(() => checkInIds.length).toBe(2)
   expect(checkInIds[1]).toBe(checkInIds[0])
 })
+
+test('retry waits for an accepted post-failure poll and keeps keyboard focus pending', async ({ page }) => {
+  const venue = contractExample('## 4. Venue layout files') as VenueLayout
+  const raw = contractExample('**F1 — fixture contextual operations:**') as Snapshot
+  const state = { ...raw, revision: 2, waiting_parties: [] }
+  const polls: (() => Promise<void>)[] = []
+  let posts = 0
+  let finishRetry: (() => Promise<void>) | undefined
+  await page.route('**/contract-api/**', async route => {
+    const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
+    if (path === '/venue') return route.fulfill({ json: venue })
+    if (path === '/state') {
+      if (polls.length === 0) {
+        polls.push(async () => {})
+        return route.fulfill({ json: state })
+      }
+      const revision = polls.length === 2 ? 1 : 2
+      polls.push(() => route.fulfill({ json: { ...state, revision } }))
+      return
+    }
+    if (++posts === 1) return route.fulfill({ status: 503, json: { error: 'Lost response' } })
+    finishRetry = () => route.fulfill({ json: { revision: 2 } })
+  })
+  await page.goto('/')
+  await expect.poll(() => polls.length).toBe(2)
+  await page.getByRole('button', { name: 'Check in party of four' }).click()
+  const retry = page.getByRole('button', { name: 'Retry party check-in' })
+  await expect(retry).toBeDisabled()
+  await polls[1]()
+  await expect.poll(() => polls.length).toBe(3)
+  await expect(retry).toBeDisabled()
+  await polls[2]()
+  await expect.poll(() => polls.length).toBe(4)
+  await expect(retry).toBeDisabled()
+  await polls[3]()
+  await expect(retry).toBeEnabled()
+
+  await retry.focus()
+  await retry.press('Enter')
+  await expect.poll(() => posts).toBe(2)
+  await expect(retry).toBeFocused()
+  await expect(retry).toBeDisabled()
+  await retry.press('Enter')
+  expect(posts).toBe(2)
+  await finishRetry!()
+})

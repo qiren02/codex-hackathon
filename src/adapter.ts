@@ -89,6 +89,7 @@ export type Snapshot = {
     status: 'assigned' | 'acknowledged' | 'reported_done' | 'completed' | 'resolved' | 'unresolved'
     reason: string
     verification?: { verdict: string; origin: string } | null
+    evidence_ids?: string[]
     reported?: { outcome?: 'done' | 'assisted' | 'table_ready' | 'table_not_ready' | null }
     physical_outcome?: { status: 'pending' | 'resolved' | 'unresolved' | 'not_applicable'; provenance?: 'observed' | 'simulation' | null; evidence_id?: string | null }
   }[]
@@ -112,11 +113,28 @@ const records = (value: unknown, strings: string[] = [], booleans: string[] = []
     strings.every(key => typeof item[key] === 'string') &&
     booleans.every(key => typeof item[key] === 'boolean'))
 
+const textOrNull = (field: unknown) => field == null || typeof field === 'string'
+const idsOrNull = (field: unknown) => field == null || (Array.isArray(field) && field.every(id => typeof id === 'string'))
+const enumValue = (field: unknown, values: readonly string[]) => typeof field === 'string' && values.includes(field)
+
+function validVerification(field: unknown) {
+  return field == null || (object(field) && typeof field.verdict === 'string' && typeof field.origin === 'string')
+}
+
+function validTaskFields(task: Record<string, unknown>): boolean {
+  return enumValue(task.task_type, ['readiness_check', 'clear_table', 'guest_check']) &&
+    enumValue(task.status, ['assigned', 'acknowledged', 'reported_done', 'completed', 'resolved', 'unresolved']) &&
+    idsOrNull(task.evidence_ids) && validVerification(task.verification) && textOrNull(task.incident_id) &&
+    (task.reported == null || (object(task.reported) && (task.reported.outcome == null ||
+      enumValue(task.reported.outcome, ['done', 'assisted', 'table_ready', 'table_not_ready'])))) &&
+    (task.physical_outcome == null || (object(task.physical_outcome) &&
+      enumValue(task.physical_outcome.status, ['pending', 'resolved', 'unresolved', 'not_applicable']) &&
+      textOrNull(task.physical_outcome.evidence_id)))
+}
+
 function validOwnerSummary(value: unknown): boolean {
   if (!object(value) || typeof value.status !== 'string' ||
       !['available', 'insufficient_evidence', 'unavailable'].includes(value.status)) return false
-  const textOrNull = (field: unknown) => field == null || typeof field === 'string'
-  const idsOrNull = (field: unknown) => field == null || (Array.isArray(field) && field.every(id => typeof id === 'string'))
   return textOrNull(value.source) && textOrNull(value.next_action) && idsOrNull(value.evidence_ids) &&
     (value.sample_size == null || (typeof value.sample_size === 'number' && Number.isSafeInteger(value.sample_size) && value.sample_size >= 0)) &&
     (value.window == null || (object(value.window) &&
@@ -129,7 +147,7 @@ export function parseSnapshot(value: unknown): Snapshot {
   if (!object(value) || typeof value.session_id !== 'string' || typeof value.venue_id !== 'string' ||
       typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
       (value.mode !== 'fixture' && value.mode !== 'replay') || typeof value.video_time_s !== 'number' ||
-      !object(value.dispatch_hold) || typeof value.dispatch_hold.hold !== 'boolean' ||
+      !object(value.dispatch_hold) || typeof value.dispatch_hold.hold !== 'boolean' || !textOrNull(value.dispatch_hold.reason) ||
       !records(value.tables, ['table_id', 'occupancy'], ['monitored']) ||
       !records(value.waiting_parties, ['status']) ||
       !records(value.candidates, ['candidate_id', 'table_id', 'task_type', 'status', 'reason']) ||
@@ -141,7 +159,16 @@ export function parseSnapshot(value: unknown): Snapshot {
       (value.guest_requests != null && !records(value.guest_requests, ['table_id', 'status'])) ||
       (value.ranking !== null && (!object(value.ranking) || typeof value.ranking.status !== 'string' ||
         !records(value.ranking.items, ['candidate_id', 'reason']))) ||
-      (value.owner_summary != null && !validOwnerSummary(value.owner_summary))) {
+      (value.owner_summary != null && !validOwnerSummary(value.owner_summary)) ||
+      (value.feed != null && (!object(value.feed) || typeof value.feed.status !== 'string')) ||
+      !(value.tasks as Record<string, unknown>[]).every(validTaskFields) ||
+      !(value.tables as Record<string, unknown>[]).every(table =>
+        textOrNull(table.provenance) && textOrNull(table.evidence_id) && textOrNull(table.evidence_crop_url)) ||
+      !(value.candidates as Record<string, unknown>[]).every(candidate =>
+        textOrNull(candidate.hold_reason) && validVerification(candidate.verification)) ||
+      (object(value.ranking) && (!textOrNull(value.ranking.decided_at) ||
+        (value.ranking.evaluated_revision != null && typeof value.ranking.evaluated_revision !== 'number'))) ||
+      !(value.waiting_parties as Record<string, unknown>[]).every(party => typeof party.size === 'number')) {
     throw new Error('Incomplete shared snapshot.')
   }
   return value as unknown as Snapshot
@@ -199,7 +226,7 @@ export function projectSnapshot(raw: Snapshot, venue: VenueLayout): FloorSnapsho
     id: task.task_id, incidentId: task.incident_id, tableId: task.table_id,
     tableLabel: names.get(task.table_id) ?? task.table_id, assigneeStaffId: task.assignee_staff_id,
     type: task.task_type, status: task.status, reason: task.reason,
-    reportedOutcome: task.reported?.outcome, physicalOutcome: task.physical_outcome,
+    evidenceIds: task.evidence_ids, reportedOutcome: task.reported?.outcome, physicalOutcome: task.physical_outcome,
     verification: task.verification,
   }))
   return {

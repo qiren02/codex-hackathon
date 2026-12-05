@@ -21,6 +21,7 @@ export type StaffTask = {
   type: 'readiness_check' | 'clear_table' | 'guest_check'
   status: 'assigned' | 'acknowledged' | 'reported_done' | 'completed' | 'resolved' | 'unresolved'
   reason: string
+  evidenceIds?: string[]
   reportedOutcome?: StaffOutcome | null
   verification?: { verdict: string; origin: string } | null
   physicalOutcome?: {
