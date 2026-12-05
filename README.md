@@ -14,6 +14,8 @@ In the first demo, two tables need clearing. When a party of four arrives and no
 
 ## Start here
 
+Try the [public FloorMind prototype](https://floormind-shift-demo.nishynair.chatgpt.site). Use **Follow priority**, then **Check in party of four** to see the four-top move to the head of the queue.
+
 - Read the [shared build contract](docs/build-contract.md) for ownership, integration checks and open decisions.
 - Open the [Part A spec](docs/04-part-a-perception-spec.md), [Part B spec](docs/semantic-twin-spec.md), and [Part C spec](docs/06-part-c-operations-intelligence-spec.md) for the workstream details.
 - Find the two sample clips in [assets/replay](assets/replay).
