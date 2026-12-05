@@ -108,22 +108,26 @@ test('a suitable alternative arriving during inference supersedes the first resp
   assert.equal(calls.length, 3);
 });
 
-test('invalid and abstained responses remain audit entries and leave the earlier ranking stale', async () => {
-  for (const rawChoice of ['order:cnd_2,cnd_2', 'abstain']) {
+test('invalid, abstained and refused responses remain audit entries and leave the earlier ranking stale', async () => {
+  const reason = 'Model reason retained for inspection.';
+  for (const [response, status] of [
+    [{choice: 'order:cnd_2,cnd_2', reason}, 'invalid'],
+    [{choice: 'abstain', reason}, 'failed'],
+    [{refusal: 'OpenAI Decisions declined to answer this question.'}, 'failed'],
+  ]) {
     const {scenario, run, bothPending} = await setup({
-      choose: ({options, facts}) => ({
-        choice: facts.waiting_parties.length ? rawChoice : options[0],
-        reason: 'Model reason retained for inspection.',
-      }),
+      choose: ({options, facts}) => facts.waiting_parties.length ? response : {choice: options[0], reason},
     });
     const before = await bothPending();
     await scenario.addDemand();
     const state = await run();
     assert.equal(state.ranking.status, 'stale');
     assert.equal(state.ranking.decision_id, before.ranking.decision_id);
-    assert.equal(state.decisions.at(-1).model_output.raw_choice, rawChoice);
-    assert.equal(state.decisions.at(-1).status, rawChoice === 'abstain' ? 'failed' : 'invalid');
-    assert.equal(state.decisions.at(-1).candidate_ids, undefined);
+    const recorded = state.decisions.at(-1);
+    assert.equal(recorded.model_output.raw_choice, response.choice ?? null);
+    assert.equal(recorded.model_output.raw_response.refusal, response.refusal);
+    assert.equal(recorded.status, status);
+    assert.equal(recorded.candidate_ids, undefined);
   }
 });
 

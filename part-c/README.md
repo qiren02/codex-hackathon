@@ -25,16 +25,18 @@ Open the printed local URL, select Aisha in **Staff work**, and follow the termi
 
 ```sh
 FLOORMIND_STATE_URL=http://127.0.0.1:8000 \
-FLOORMIND_APPROVED_MODEL_ADAPTER=/absolute/path/to/team-approved-model.mjs \
+FLOORMIND_APPROVED_MODEL_ADAPTER="$PWD/part-c/openai-decisions.mjs" \
 node part-c/run.mjs
 ```
 
-Set the adapter path to a local module exporting `createModel({model})`. It returns a model with `choose(input)`, returning `{choice, reason}` or `{refusal}`. The requested model is `gpt-6-luna`. The worker supplies the allowed choices and evaluated facts. The timed input includes an abort signal, absolute expiry and whitelisted evidence metadata. An approved adapter may use those references to fetch only a permitted bounded crop through the state service. Keep raw footage, API keys and filesystem paths out of inference inputs, logs and source control. Run a single worker for the Part A service. A restart replays its session history and uses persisted decisions and stable command IDs to reconcile writes.
+The bundled adapter reads `OPENAI_API_KEY` from the environment and calls OpenAI Decisions with structured facts. Timed checks currently support the synthetic fixture. The adapter declines timed replay checks until approved crop handling is integrated. Contextual ranking sends table and demand facts and the eligible server count.
 
-Run the approved adapter against the labeled fixture input separately:
+The loader also accepts a team-approved local module exporting `createModel({model})`. It returns a model with `choose(input)`, returning `{choice, reason}` or `{refusal}`. The requested model is `gpt-6-luna`. The worker supplies the allowed choices and evaluated facts. The timed input includes an abort signal, absolute expiry and whitelisted evidence metadata. An approved adapter may use those references to fetch only a permitted bounded crop through the state service. Keep raw footage, API keys and filesystem paths out of inference inputs, logs and source control. Run a single worker for the Part A service. A restart replays its session history and uses persisted decisions and stable command IDs to reconcile writes.
+
+With `OPENAI_API_KEY` already set in your terminal, run the synthetic smoke test from the repository root:
 
 ```sh
-FLOORMIND_APPROVED_MODEL_ADAPTER=/absolute/path/to/team-approved-model.mjs \
+FLOORMIND_APPROVED_MODEL_ADAPTER="$PWD/part-c/openai-decisions.mjs" \
 node part-c/smoke-model.mjs
 ```
 
