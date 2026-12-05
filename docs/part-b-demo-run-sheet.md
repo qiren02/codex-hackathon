@@ -18,7 +18,7 @@ After the shared service is available, start Part B with the API URL documented 
 
 1. Replay R1 and R1b in separate sessions. Check that each supported observation and crop belongs to the correct table and source time.
 2. Run F1 and F1b with the shared fixture. Wait for the current reasons before showing the rank change or ready alternative. Release dispatch and show the confirmed assignment or hold reason. If the team tests a staff availability change, confirm the underway assignee stays in place.
-3. Open **Staff tasks**, then run T1 with the assigned server selected. Use a clear session label such as “Controlled test: simulated cue” when using scripted inputs through the replay API. Confirm a committed readiness check reaches the assigned server and a matched wait adds no task. Log the first actionable time and its cue source.
+3. Open **Staff tasks**. Run T1 in **fixture mode** with the assigned server selected and the session labeled **Controlled test: simulated cue**. Send the scripted cue through the fixture path. Confirm a committed readiness check reaches the assigned server and a matched wait adds no task. Log the first actionable time and its cue source.
 
 Record the strongest verified path for backup. State whether each run used real replay, fixture cues with real model decisions, or deterministic snapshots.
 

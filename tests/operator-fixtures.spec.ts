@@ -57,7 +57,10 @@ async function connect(page: Page, state: () => unknown, revisions: Record<strin
     } else if (request.method() === 'GET') {
       if (path === '/state') return route.fulfill({ json: state() })
       if (path === '/venue') return route.fulfill({ json: venue })
-      if (path === '/events' && events) return events(route)
+      if (path === '/events') {
+        if (events) return events(route)
+        return route.fulfill({ json: { events: [] } })
+      }
       const record = evidence.find(item => path === `/evidence/${item.evidence_id}`)
       if (record) return route.fulfill({ json: record })
       if (/^\/evidence\/evd_[a-f0-9]+\/crop\.jpg$/.test(path)) {
@@ -477,8 +480,7 @@ test('replay retries a transient event lookup failure while showing unavailable 
 test('replay displays its session label and hides superseded ranking reasons', async ({ page }) => {
   const current = { ...f1, session_id: r1.session_id, mode: r1.mode, replay_id: r1.replay_id }
   let state: FixtureState = current
-  await connect(page, () => state)
-  await page.route(/\/contract-api\/events\?/, route => route.fulfill({ json: {
+  await connect(page, () => state, {}, route => route.fulfill({ json: {
     session_id: current.session_id,
     events: [{ type: 'session_started', payload: { label: 'Controlled test: simulated cue' } }],
   } }))
@@ -493,4 +495,47 @@ test('replay displays its session label and hides superseded ranking reasons', a
   await expect(top).not.toContainText('Only pending work')
   state = { ...current, revision: current.revision + 2 }
   await expect(top).toContainText('Only pending work')
+})
+
+test('a labeled fixture keeps its provenance and distinguishes stale ranked from current unranked work', async ({ page }) => {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function (type: string, ...args: unknown[]) {
+      if (type.startsWith('webgl')) return null
+      return Reflect.apply(getContext, this, [type, ...args])
+    } as typeof getContext
+  })
+  const fixture = {
+    ...f1,
+    ranking: { ...f1.ranking!, status: 'stale' as const },
+    candidates: [...f1.candidates, {
+      candidate_id: 'cnd_guest', table_id: 'tbl_01', task_type: 'guest_check', status: 'pending',
+      reason: 'Host requested assistance', task_id: null,
+    }],
+  }
+  await connect(page, () => fixture, {}, route => route.fulfill({ json: {
+    session_id: fixture.session_id,
+    events: [{ type: 'session_started', payload: { label: 'Controlled T1: simulated cue' } }],
+  } }))
+  await expect(page.getByText('Simulated fixture', { exact: true })).toBeVisible()
+  await expect(page.getByText('Fixture session · Controlled T1: simulated cue')).toBeVisible()
+
+  const floor = page.getByRole('region', { name: 'Restaurant floor' })
+  await floor.getByRole('button', { name: /T1, 2 seats/ }).click()
+  const details = page.getByRole('region', { name: 'Details' })
+  await expect(details.getByRole('button', { name: 'Clear T1 · Previous ranking' })).toBeVisible()
+  await expect(details.getByText('Only pending work')).toHaveCount(0)
+  await details.getByRole('button', { name: /Assist guests at T1.*Host requested assistance/ }).click()
+  await expect(details.getByText('Host requested assistance', { exact: true })).toBeVisible()
+})
+
+test('an unbroken replay label wraps inside a 390 pixel viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const label = 'ContinuousReplay'.repeat(8)
+  await connect(page, () => r1, {}, route => route.fulfill({ json: {
+    session_id: r1.session_id,
+    events: [{ type: 'session_started', payload: { label } }],
+  } }))
+  await expect(page.getByText(`Replay session · ${label}`, { exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 })

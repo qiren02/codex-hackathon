@@ -126,15 +126,16 @@ function App() {
   const tables = snapshot.tables ?? []
   const room = snapshot.venue?.room ?? { width: 12, depth: 9 }
   const entrance = snapshot.venue?.entrance
-  const replaySession = snapshot.raw?.mode === 'replay' ? snapshot.sessionId : undefined
+  const labeledSession = snapshot.raw?.session_id
+  const isReplay = snapshot.raw?.mode === 'replay'
   useEffect(() => {
-    if (!replaySession) return
+    if (!labeledSession) return
     const controller = new AbortController()
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     const lookup = async () => {
       try {
-        const label = await readSessionLabel(replaySession, controller.signal)
-        if (label && !controller.signal.aborted) setSessionLabel({ session: replaySession, label })
+        const label = await readSessionLabel(labeledSession, controller.signal)
+        if (label && !controller.signal.aborted) setSessionLabel({ session: labeledSession, label })
       } catch {
         if (!controller.signal.aborted) retryTimer = setTimeout(() => void lookup(), 1_000)
       }
@@ -144,10 +145,12 @@ function App() {
       controller.abort()
       clearTimeout(retryTimer)
     }
-  }, [replaySession])
-  const sourceLabel = replaySession
-    ? sessionLabel?.session === replaySession ? `Replay session · ${sessionLabel.label}` : 'Replay session · provenance unavailable'
+  }, [labeledSession])
+  const activeLabel = sessionLabel?.session === labeledSession ? sessionLabel?.label : undefined
+  const sourceLabel = isReplay
+    ? `Replay session · ${activeLabel ?? 'provenance unavailable'}`
     : apiBase && !snapshot.raw ? 'Waiting for shared state' : 'Simulated fixture'
+  const fixtureLabel = !isReplay && activeLabel ? `Fixture session · ${activeLabel}` : null
   const staff = snapshot.staff ?? []
   const tasks = snapshot.tasks ?? []
   const tableNames = new Map(tables.map(table => [table.id, table.name]))
@@ -184,7 +187,9 @@ function App() {
     })
   }
   const selected = tables.find(table => table.id === view.entityId)
-  const decision = snapshot.ranking?.find(work => work.id === view.workId) ?? snapshot.unranked?.find(work => work.id === view.workId)
+  const rankedDecision = snapshot.ranking?.find(work => work.id === view.workId)
+  const decision = rankedDecision ?? snapshot.unranked?.find(work => work.id === view.workId)
+  const previousDecision = rankingRefreshing && rankedDecision != null
   const selectedTask = tasks.find(task => task.id === view.taskId)
   const citedEvidence = [...new Set(selectedTask?.evidenceIds ?? decision?.evidenceIds ?? [])]
   if (selected?.evidenceId && citedEvidence.includes(selected.evidenceId)) {
@@ -236,11 +241,13 @@ function App() {
       </>}
       {tab === 'Raw Data' && <>
         <h1>Raw Data</h1>
-        <p>{sourceLabel} · Revision {snapshot.revision}</p>
+        <p className="session-source">{sourceLabel} · Revision {snapshot.revision}</p>
+        {fixtureLabel && <p className="session-source">{fixtureLabel}</p>}
         <pre>{JSON.stringify(snapshot.raw ?? { ...snapshot, tables }, null, 2)}</pre>
       </>}
       <div hidden={tab !== 'Twin'}>
-        <header className="heading"><div><h1>Shift floor</h1><p>{sourceLabel}</p>{connectionError && <p role="status">{connectionError}</p>}</div>
+        <header className="heading"><div><h1>Shift floor</h1><p className="session-source">{sourceLabel}</p>
+          {fixtureLabel && <p className="session-source">{fixtureLabel}</p>}{connectionError && <p role="status">{connectionError}</p>}</div>
           <div className="actions">
             <button aria-pressed={staffVisible} onClick={() => setStaffVisible(visible => !visible)}>Staff tasks</button>
             <button onClick={() => dispatch({ type: 'follow' })} disabled={!!connectionError} aria-pressed={view.mode === 'follow'}>Follow priority</button>
@@ -387,7 +394,8 @@ function App() {
               {selected && !decision && !view.taskId && [...(snapshot.ranking ?? []), ...(snapshot.unranked ?? [])]
                 .filter(work => work.entityId === selected.id).map(work =>
                   <button key={work.id} onClick={() => dispatch({ type: 'select', entityId: selected.id, workId: work.id })}>
-                    {work.title} · {work.holdReason ?? work.reason}
+                    {work.title} · {rankingRefreshing && snapshot.ranking?.some(item => item.id === work.id)
+                      ? 'Previous ranking' : work.holdReason ?? work.reason}
                   </button>)}
               {selected && !decision && !view.taskId && tasks.filter(task => task.tableId === selected.id).map(task =>
                 <button key={task.id} onClick={() => dispatch({ type: 'select', entityId: selected.id, workId: null, taskId: task.id })}>
@@ -404,7 +412,7 @@ function App() {
               {decision && !decision.verification && <p>Independent verification not run.</p>}
               {decision?.holdReason && <p>Hold reason: {decision.holdReason}</p>}
               {decision?.verification && <p>{decision.verification.origin === 'test_harness' ? 'Fixture verdict' : 'Evidence verdict'}: {decision.verification.verdict}</p>}
-              {decision && !rankingRefreshing && <p>{decision.reason}</p>}
+              {decision && <p>{previousDecision ? 'Previous ranking · Waiting for an updated decision' : decision.reason}</p>}
             </section>}
             {snapshot.raw?.decisions?.filter(record => record.kind === 'hold' || record.choice === 'wait').slice(-3).map(record =>
               <p key={record.decision_id}>Agent decision · {record.choice}: {record.reason}</p>)}
