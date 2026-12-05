@@ -1,0 +1,33 @@
+# Part B demo run sheet
+
+## Setup and fallback
+
+Use a 1440 × 900 browser window. Open the local fixture at <http://127.0.0.1:4185/> and select **Twin**; use **Reset fixture** if it has already been played. If the server is unavailable, from the repository root run `npm ci` (Node.js 24), then `npm run dev -- --port 4185 --strictPort`, and open that address. If replay clips are Git LFS pointers, run `git lfs pull` first. This fallback runs the local labeled sample without `VITE_FLOORMIND_API` set; it does not connect Parts A or C.
+
+## 60–90 second walkthrough
+
+- **0–15 s:** “FloorMind helps a shift manager see what needs attention and where.” Point to **Simulated fixture**, the floor and the ranked decisions. Dispatch is held; Table 02 is initially first.
+- **15–40 s:** Select **Follow priority**, then **Check in party of four**. Table 04 moves to the top and the floor follows it. Read the reason: a party of four is waiting and no other four-seat table is ready. The details identify the observation as simulation and say independent verification was not run.
+- **40–55 s:** Select **Clear Table 02** to show manual selection, then **Reset fixture**. Open **Staff tasks**: the sample says **No committed staff tasks**. The owner summary is unavailable.
+- **55–75 s:** Open **Live Feed**: its clips are labeled **Sample replay**. Open **Raw Data** to show the fixture mode, simulation provenance, held dispatch and empty tasks. Return to Twin.
+- **75–90 s, if time:** State the distinction: the selected Oshxona clips are real recorded footage, while this local state and priority shift are simulated. Playback alone does not establish a link to the displayed state. Neither selected clip supports a complete-table departure; timed readiness uses fixture cues.
+
+## Connected rehearsal
+
+After the shared service is available, start Part B with the API URL documented in the README. Check three paths separately and record which ones passed.
+
+1. Replay R1 and R1b in separate sessions. Check that each supported observation and crop belongs to the correct table and source time.
+2. Run F1 and F1b with the shared fixture. Show the rank change or ready alternative. Release dispatch and show the confirmed assignment or hold reason. If the team tests a staff availability change, confirm the underway assignee stays in place.
+3. Open **Staff tasks**, then run T1. Confirm a committed readiness check reaches the assigned server and a matched wait adds no task. Log the first actionable time and its cue source.
+
+Record the strongest verified path for backup. State whether each run used real replay, fixture cues with real model decisions, or deterministic snapshots.
+
+## Timing and sign-off
+
+The signature T1 target is about **3 seconds from physical onset to the first actionable staff control** for qualifying footage. Fixture cue-to-delivery timing must be reported separately. No timing measurement or paired human baseline was performed in this rehearsal; both remain open. Open **Staff tasks** before a timed check and pair the cue and visible action using session, incident and task IDs. Do not present this fixture walkthrough as a measured T1 result.
+
+The reviewed contract baseline has workstream approval, but shared implementation sign-off and the shared fixture remain open. Real replay integration, footage permissions, and a full team rehearsal remain to be confirmed.
+
+## Local browser rehearsal
+
+On 5 December 2026, the existing fixture at `http://127.0.0.1:4185/` was checked in Playwright at 1440 × 900 and 390 × 844. At both sizes, Follow priority focused Table 02, checking in a party of four focused and ranked Table 04 first, selecting Table 02 focused it, and Reset fixture returned to overview. Document width matched the viewport and no browser console or page errors were observed during these interactions. The 1440 × 900 check also opened Staff tasks, Live Feed and Raw Data and observed the labels described above. This is a local browser check, not team rehearsal sign-off.

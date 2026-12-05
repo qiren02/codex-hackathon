@@ -10,11 +10,11 @@ The **Twin** shows the restaurant floor beside the ranked decisions. Select a de
 - **Part B** shows the floor, ranked decisions and staff tasks. It tells the operator when evidence or a result is unavailable.
 - **Part C** uses that state to recommend what to do next and explain why.
 
-In the first demo, two tables need clearing. When a party of four arrives and no suitable table is ready, FloorMind moves the four-seat table to the top of the queue and shows the reason. The demo labels sample playback and simulated state separately.
+In the public prototype, two tables need clearing. When a party of eight arrives, FloorMind moves the only eight-seat table to the top of the queue and shows the reason. The Twin shows four approximate table groups based on the replay. The demo labels sample playback and simulated state separately.
 
 ## Start here
 
-Try the [public FloorMind prototype](https://floormind-shift-demo.nishynair.chatgpt.site). Use **Follow priority**, then **Check in party of four** to see the four-top move to the head of the queue.
+Try the [public FloorMind prototype](https://floormind-shift-demo.nishynair.chatgpt.site). Use **Follow priority**, then **Check in party of eight** to see the eight-seat table move to the head of the queue.
 
 - Read the [shared build contract](docs/build-contract.md) for ownership, integration checks and open decisions.
 - Open the [Part A spec](docs/04-part-a-perception-spec.md), [Part B spec](docs/semantic-twin-spec.md), and [Part C spec](docs/06-part-c-operations-intelligence-spec.md) for the workstream details.
@@ -55,3 +55,34 @@ uv run --no-sync python -m floormind.replay oshxona_202702
 Run either command independently. Each start replaces the active session. The worker uses CPU by default. Pass `--device mps` to use Apple Metal, or `--weights /path/to/yolo26s.pt` to use local weights. Run `python -m floormind.replay --help` for playback and detector settings. Replay starts with dispatch held.
 
 Poll `GET /state` during the run and open the foreground table’s `evidence_crop_url`. `GET /events` shows the occupied confirmation after the seating hold and the feed ending. R1 applies the approximate 1.40× source-time correction and stops before file time 24.25 s. R1b runs to EOF at approximately 1× source time. Both retain the same venue, camera and table IDs. The foreground section supports occupied evidence with an unknown count. Camera readiness is off and the other sections retain `not_monitored`. The Oshxona layout uses a 50% seating-area obstruction threshold because bounding boxes near the foreground cover more than 40% while seated guests remain visible. The camera has no calibrated full roster for a complete-departure reading. Controlled readings exercise the early cue and invalidation paths as simulation.
+
+## Run Part B locally
+
+Use the [demo run sheet](docs/part-b-demo-run-sheet.md) for the walkthrough and rehearsal checks.
+
+Use Node.js 24 and Git LFS. If the clips appear as small pointer files, run `git lfs pull` first.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the URL printed by Vite. By default, the app shows a labeled sample. In **Twin**, choose **Follow priority**, then **Check in party of four**. Table 04 should move ahead of Table 02. The public prototype uses a different display sample.
+
+To connect the shared service, set its base URL before starting Vite. Part A must allow the frontend origin if the ports differ.
+
+```sh
+VITE_FLOORMIND_API=http://127.0.0.1:8000 npm run dev
+```
+
+The frontend reads `/state` and `/venue`. Open **Staff tasks** before triggering a timed check if you are measuring delivery. The UI records when the assigned server first has a visible, enabled action. Pair that wall-clock time with the cue using the session, incident and task IDs.
+
+```sh
+npm test
+npx playwright install chromium
+npm run test:browser
+npm run test:contract
+npm run build
+```
+
+Run the full [Part B eval suite](docs/part-b-evals.md) with `npm run eval:part-b`. The contract browser test supplies documented snapshots through intercepted HTTP routes. It tests the frontend integration path. Live Part A/C behavior and real replay timing require a separate run.

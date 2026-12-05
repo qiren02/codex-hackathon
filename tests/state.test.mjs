@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { updateView, initialView } from '../src/state.ts'
+
+const before = {
+  sessionId: 'demo', revision: 1, dispatchHeld: true,
+  ranking: [
+    { id: 'clear-2', entityId: 'table-2', reason: 'Waiting longer.' },
+    { id: 'clear-4', entityId: 'table-4', reason: 'Also needs clearing.' },
+  ],
+}
+const after = {
+  ...before, revision: 2, ranking: [
+    { ...before.ranking[1], reason: 'Party of four has no ready alternative.' },
+    before.ranking[0],
+  ],
+}
+test('follow targets the supplied first entity after reprioritization', () => {
+  let state = updateView(initialView, { type: 'snapshot', snapshot: before })
+  assert.equal(state.entityId, null)
+  state = updateView(state, { type: 'follow' })
+  assert.equal(state.entityId, 'table-2')
+  state = updateView(state, { type: 'snapshot', snapshot: after })
+  assert.equal(state.entityId, 'table-4')
+  assert.equal(state.workId, 'clear-4')
+  assert.equal(state.snapshot.ranking[0].reason, after.ranking[0].reason)
+  assert.equal(updateView(state, { type: 'snapshot', snapshot: before }), state)
+})
+test('manual selection stays put while ranking changes', () => {
+  let state = updateView(initialView, { type: 'snapshot', snapshot: before })
+  state = updateView(state, { type: 'select', entityId: 'table-2', workId: 'clear-2' })
+  state = updateView(state, { type: 'snapshot', snapshot: after })
+  assert.equal(state.entityId, 'table-2')
+  assert.equal(state.workId, 'clear-2')
+  assert.equal(state.snapshot.ranking[0].id, 'clear-4')
+})
+test('explicit reset clears focus and rejects late snapshots from the previous session', () => {
+  let state = updateView(initialView, { type: 'snapshot', snapshot: after })
+  state = updateView(state, { type: 'follow' })
+  state = updateView(state, { type: 'reset', snapshot: { ...before, sessionId: 'new' } })
+  assert.equal(state.mode, 'overview')
+  assert.equal(state.entityId, null)
+  assert.equal(updateView(state, { type: 'snapshot', snapshot: after }), state)
+})
+
+test('a stale ranking keeps the previous follow target', () => {
+  let state = updateView(initialView, { type: 'snapshot', snapshot: before })
+  state = updateView(state, { type: 'follow' })
+  state = updateView(state, { type: 'snapshot', snapshot: { ...after, rankingStatus: 'stale' } })
+  assert.equal(state.entityId, 'table-2')
+})
+
+test('projects the contract venue and F1 snapshot without inventing readiness or rank', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { projectSnapshot } = await import('../src/adapter.ts')
+  const document = readFileSync(new URL('../docs/05-shared-contract-draft.md', import.meta.url), 'utf8')
+  const json = section => JSON.parse(document.split(section)[1].split('```json\n')[1].split('```')[0])
+  const venue = json('## 4. Venue layout files')
+  const fixture = json('**F1 — fixture contextual operations:**')
+  const replay = json('**R1 — real Oshxona replay')
+  const view = projectSnapshot(fixture, venue)
+  assert.deepEqual(view.ranking.map(work => work.id), fixture.ranking.items.map(item => item.candidate_id))
+  assert.equal(view.tables.find(table => table.id === 'tbl_01').occupancy, 'Vacant')
+  assert.equal(view.tables.find(table => table.id === 'tbl_01').occupantCount, 0)
+  const replayView = projectSnapshot(replay, venue)
+  assert.equal(replayView.tables.find(table => table.id === 'tbl_01').occupancy, 'Unmonitored')
+  assert.equal(replayView.tables.find(table => table.id === 'tbl_02').occupantCount, undefined)
+  assert.equal(replayView.tables.find(table => table.id === 'tbl_02').readiness, 'Not assessed')
+  assert.equal(replayView.ranking, null)
+})
+
+test('manual task selection keeps its outcome, then returns to the table or overview as records disappear', () => {
+  const tables = [{ id: 'table-2' }, { id: 'table-4' }]
+  const first = { ...before, tables, raw: { tasks: [{ task_id: 'tsk_01', status: 'assigned' }] } }
+  let state = updateView(initialView, { type: 'snapshot', snapshot: first })
+  state = updateView(state, { type: 'select', entityId: 'table-2', workId: null, taskId: 'tsk_01' })
+  state = updateView(state, { type: 'snapshot', snapshot: {
+    ...first, revision: 2, raw: { tasks: [{ task_id: 'tsk_01', status: 'resolved' }] },
+  } })
+  assert.equal(state.taskId, 'tsk_01')
+  assert.equal(state.entityId, 'table-2')
+  state = updateView(state, { type: 'snapshot', snapshot: { ...first, revision: 3, raw: { tasks: [] } } })
+  assert.equal(state.taskId, null)
+  assert.equal(state.entityId, 'table-2')
+  state = updateView(state, { type: 'snapshot', snapshot: { ...first, revision: 4, tables: [tables[1]] } })
+  assert.equal(state.mode, 'overview')
+  assert.equal(state.entityId, null)
+  assert.equal(state.cameraEntityId, null)
+})
