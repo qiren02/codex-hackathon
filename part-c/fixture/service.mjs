@@ -53,12 +53,24 @@ export function createFixture({clock = Date.now} = {}) {
 
   const ok = (body = {}) => [200, body];
   const rejected = (...reasons) => [422, {error: 'rejected', reasons}];
+  function cancelTimedCandidate(incident) {
+    for (const candidate of state.candidates) {
+      if (candidate.incident_id === incident.incident_id && candidate.task_type === 'readiness_check'
+          && candidate.status === 'pending') {
+        candidate.status = 'cancelled';
+        candidate.hold_reason = incident.invalidation_reason ?? incident.status;
+        relevantChange('candidate_rev');
+        emit('candidate_cancelled', candidate, 'system');
+      }
+    }
+  }
   function expireIncidents() {
     for (const incident of state.incidents) {
       if (incident.status === 'open' && clock() >= Date.parse(incident.expires_at)) {
         incident.status = 'expired';
         state.revision++;
         emit('incident_expired', incident, 'system');
+        cancelTimedCandidate(incident);
       }
     }
   }
@@ -164,6 +176,7 @@ export function createFixture({clock = Date.now} = {}) {
       incident.status = 'invalidated';
       incident.invalidation_reason = body.reason;
       emit(kind, {...incident, reason: body.reason});
+      cancelTimedCandidate(incident);
       response = ok({incident_id: incident.incident_id});
     } else if (kind === 'table_observation') {
       const changed = table.occupancy !== body.occupancy || table.readiness !== body.readiness;
@@ -180,6 +193,7 @@ export function createFixture({clock = Date.now} = {}) {
           incident.status = 'invalidated';
           incident.invalidation_reason = table.stale ? 'view_blocked' : 'table_facts_changed';
           emit('likely_departure_invalidated', incident, 'system');
+          cancelTimedCandidate(incident);
         }
       }
       for (const candidate of state.candidates.filter(item => item.table_id === table_id
