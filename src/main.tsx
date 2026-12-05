@@ -23,6 +23,8 @@ const tabs = ['Twin', 'Live Feed', 'Raw Data'] as const
 type OperatorAttempt = {
   session: string
   id: string
+  action: string
+  label: string
   startedRevision: number
   submit: (session: string, commandId: string) => Promise<CommandResult>
   needsRefresh?: boolean
@@ -65,8 +67,8 @@ function App() {
   const [answer, setAnswer] = useState('')
   const [connectionError, setConnectionError] = useState('')
   const [refreshVersion, setRefreshVersion] = useState(0)
-  const [command, setCommand] = useState<OperatorAttempt | null>(null)
-  const inFlight = useRef<string | null>(null)
+  const [commands, setCommands] = useState<Record<string, OperatorAttempt>>({})
+  const inFlight = useRef(new Set<string>())
   const [evidence, setEvidence] = useState<{ session: string; record: Evidence } | null>(null)
 
   useEffect(() => {
@@ -92,12 +94,16 @@ function App() {
           dispatch({ type: 'reset', snapshot })
           resetCamera(version => version + 1)
           setAnswer('')
-          setCommand(null)
+          setCommands({})
         } else {
           dispatch({ type: 'snapshot', snapshot })
         }
-        setCommand(previous => previous?.session === raw.session_id && previous.needsRefresh
-          ? { ...previous, needsRefresh: false } : previous)
+        setCommands(previous => {
+          const refreshed = Object.values(previous).filter(attempt => attempt.session === raw.session_id && attempt.needsRefresh)
+          if (!refreshed.length) return previous
+          return { ...previous, ...Object.fromEntries(refreshed.map(attempt =>
+            [attempt.action, { ...attempt, needsRefresh: false }])) }
+        })
         setRefreshVersion(version => version + 1)
         setConnectionError('')
       } catch {
@@ -123,24 +129,28 @@ function App() {
   const queueUnavailable = snapshot.ranking === null || snapshot.rankingStatus === 'unavailable'
   const openGuestLocations = new Set(snapshot.raw?.guest_requests?.filter(request => request.status === 'open').map(request => request.table_id))
   const sendStaffCommand = (action: StaffCommand) => sendStaffAction(action, snapshot.sessionId)
-  const currentCommand = command?.session === snapshot.sessionId ? command : null
-  const commandStatus = currentCommand?.result
-  const operatorLocked = commandStatus?.status === 'pending' || commandStatus?.status === 'unconfirmed'
-    || (commandStatus?.status === 'accepted' && snapshot.revision <
-      (commandStatus.revision ?? (currentCommand?.startedRevision ?? 0) + 1))
-  async function submitCommand(attempt: OperatorAttempt) {
-    const { session, id } = attempt
-    if (session !== snapshot.sessionId || inFlight.current === session) return
-    inFlight.current = session
-    setCommand({ ...attempt, result: { status: 'pending' }, needsRefresh: false })
-    const result = await attempt.submit(session, id)
-    if (inFlight.current === session) inFlight.current = null
-    setCommand(previous => previous?.id === id ? { ...previous, result, needsRefresh: result.status === 'unconfirmed' } : previous)
+  function isOperatorLocked(action: string) {
+    const attempt = commands[action]
+    if (!attempt || attempt.session !== snapshot.sessionId) return false
+    const { result } = attempt
+    return result.status === 'pending' || result.status === 'unconfirmed'
+      || (result.status === 'accepted' && snapshot.revision < (result.revision ?? attempt.startedRevision + 1))
   }
-  function runCommand(submit: OperatorAttempt['submit']) {
-    if (!snapshot.raw || operatorLocked) return
+  async function submitCommand(attempt: OperatorAttempt) {
+    const { session, id, action } = attempt
+    const key = `${session}:${action}`
+    if (session !== snapshot.sessionId || inFlight.current.has(key)) return
+    inFlight.current.add(key)
+    setCommands(previous => ({ ...previous, [action]: { ...attempt, result: { status: 'pending' }, needsRefresh: false } }))
+    const result = await attempt.submit(session, id)
+    inFlight.current.delete(key)
+    setCommands(previous => previous[action]?.id === id
+      ? { ...previous, [action]: { ...attempt, result, needsRefresh: result.status === 'unconfirmed' } } : previous)
+  }
+  function runCommand(action: string, label: string, submit: OperatorAttempt['submit']) {
+    if (!snapshot.raw || connectionError || isOperatorLocked(action)) return
     void submitCommand({
-      session: snapshot.sessionId, id: newCommandId(), startedRevision: snapshot.revision,
+      action, label, session: snapshot.sessionId, id: newCommandId(), startedRevision: snapshot.revision,
       submit, result: { status: 'pending' },
     })
   }
@@ -199,21 +209,24 @@ function App() {
           <div className="actions">
             <button aria-pressed={staffVisible} onClick={() => setStaffVisible(visible => !visible)}>Staff tasks</button>
             <button onClick={() => dispatch({ type: 'follow' })} disabled={!!connectionError} aria-pressed={view.mode === 'follow'}>Follow priority</button>
-            <button className="primary" disabled={!!snapshot.waitingPartySize || !!(apiBase && !snapshot.raw) || operatorLocked || !!connectionError} onClick={() => {
-              if (apiBase) void runCommand((session, commandId) => checkInParty(session, commandId, 4))
+            <button className="primary" disabled={!!snapshot.waitingPartySize || !!(apiBase && !snapshot.raw) || isOperatorLocked('check-in') || !!connectionError} onClick={() => {
+              if (apiBase) runCommand('check-in', 'Party check-in', (session, commandId) => checkInParty(session, commandId, 4))
               else dispatch({ type: 'snapshot', snapshot: fixtureSnapshot(snapshot.sessionId, true) })
               setAnswer('')
             }}>Check in party of four</button>
-            {apiBase ? <button disabled={!snapshot.raw || !snapshot.dispatchHeld || operatorLocked || !!connectionError}
-              onClick={() => void runCommand(releaseDispatch)}>Release dispatch</button>
+            {apiBase ? <button disabled={!snapshot.raw || !snapshot.dispatchHeld || isOperatorLocked('dispatch') || !!connectionError}
+              onClick={() => runCommand('dispatch', 'Dispatch release', releaseDispatch)}>Release dispatch</button>
               : <button onClick={() => {
                 dispatch({ type: 'reset', snapshot: fixtureSnapshot(crypto.randomUUID(), false) })
                 setAnswer(''); resetCamera(version => version + 1)
               }}>Reset fixture</button>}
-            {commandStatus && <p role="status">{commandStatus.status}{'reason' in commandStatus ? `: ${commandStatus.reason}` : ''}</p>}
-            {currentCommand && commandStatus?.status === 'unconfirmed' && <button
-              disabled={!!currentCommand.needsRefresh || !!connectionError}
-              onClick={() => void submitCommand(currentCommand)}>Retry last command</button>}
+            {Object.values(commands).filter(attempt => attempt.session === snapshot.sessionId).map(attempt =>
+              <div key={attempt.action}>
+                <p role="status">{attempt.label} · {attempt.result.status}
+                  {'reason' in attempt.result ? ` · ${attempt.result.reason}` : ''}</p>
+                {attempt.result.status === 'unconfirmed' && <button disabled={!!attempt.needsRefresh || !!connectionError}
+                  onClick={() => void submitCommand(attempt)}>Retry {attempt.label.toLowerCase()}</button>}
+              </div>)}
           </div>
         </header>
         <div className="workspace">
@@ -362,8 +375,9 @@ function App() {
               {' · Server '}{staff.find(member => member.id === delivery.staffId)?.name ?? delivery.staffId}
             </p>}
             {staff.filter(member => member.checkedIn && !member.committedTaskId).map(member =>
-              <button key={member.id} disabled={operatorLocked || !!connectionError}
-                onClick={() => void runCommand((session, commandId) => setStaffAvailability(session, commandId, member.id, !member.available))}>
+              <button key={member.id} disabled={isOperatorLocked(`availability:${member.id}`) || !!connectionError}
+                onClick={() => runCommand(`availability:${member.id}`, `${member.name} availability`,
+                  (session, commandId) => setStaffAvailability(session, commandId, member.id, !member.available))}>
                 {member.available ? 'Mark unavailable' : 'Mark available'} · {member.name}
               </button>)}
           </section>

@@ -96,7 +96,7 @@ test('a lost check-in response retries its ID and the next party gets a new comm
   await expect(checkIn).toBeEnabled()
   await checkIn.click()
 
-  const retry = page.getByRole('button', { name: 'Retry last command' })
+  const retry = page.getByRole('button', { name: 'Retry party check-in' })
   await expect(retry).toBeEnabled()
   state = { ...state, revision: 2, waiting_parties: [{ size: 4, status: 'waiting' }] }
   await expect(page.getByText(/Party of 4 waiting/)).toBeVisible()
@@ -114,4 +114,40 @@ test('a lost check-in response retries its ID and the next party gets a new comm
   await expect(checkIn).toBeDisabled()
   state = { ...state, revision: 4, waiting_parties: [{ size: 4, status: 'waiting' }] }
   await expect(page.getByText(/Party of 4 waiting/)).toBeVisible()
+})
+
+test('an unconfirmed check-in leaves dispatch available and preserves the retry ID', async ({ page }) => {
+  const venue = contractExample('## 4. Venue layout files') as VenueLayout
+  const raw = contractExample('**F1 — fixture contextual operations:**') as Snapshot
+  let state: Snapshot = {
+    ...raw, revision: 1, waiting_parties: [],
+    dispatch_hold: { hold: true, reason: 'Start of shift hold' },
+  }
+  const checkInIds: string[] = []
+  await page.route('**/contract-api/**', async route => {
+    const path = new URL(route.request().url()).pathname.replace('/contract-api', '')
+    if (path === '/venue') return route.fulfill({ json: venue })
+    if (path === '/state') return route.fulfill({ json: state })
+    if (path === '/host/parties') {
+      checkInIds.push(route.request().postDataJSON().command_id)
+      return route.fulfill({ status: 503, json: { error: 'Response lost' } })
+    }
+    if (path === '/dispatch/hold') {
+      state = { ...state, revision: 2, dispatch_hold: { hold: false } }
+      return route.fulfill({ json: { revision: state.revision } })
+    }
+    return route.fulfill({ status: 404, json: { error: 'Unavailable' } })
+  })
+  await page.goto('/')
+  const checkIn = page.getByRole('button', { name: 'Check in party of four' })
+  const release = page.getByRole('button', { name: 'Release dispatch' })
+  await checkIn.click()
+  await expect(page.getByRole('button', { name: /Retry/ })).toBeEnabled()
+  await expect(checkIn).toBeDisabled()
+  await release.click({ timeout: 2500 })
+  await expect(page.getByText('Dispatch enabled · No waiting party')).toBeVisible()
+  await expect(checkIn).toBeDisabled()
+  await page.getByRole('button', { name: /Retry/ }).click()
+  await expect.poll(() => checkInIds.length).toBe(2)
+  expect(checkInIds[1]).toBe(checkInIds[0])
 })
