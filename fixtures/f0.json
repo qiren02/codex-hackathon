@@ -1,0 +1,182 @@
+{
+  "session": {
+    "venue_id": "venue_oshxona",
+    "mode": "fixture",
+    "label": "F0 perception regression",
+    "initial_dispatch_hold": true
+  },
+  "steps": [
+    {
+      "path": "/evidence",
+      "body": {
+        "evidence_id": "evd_0000000000000001",
+        "table_id": "tbl_02",
+        "camera_id": "cam_oshxona_1",
+        "segment_id": "seg_1",
+        "video_time_s": 0,
+        "frame_index": 0,
+        "source_kind": "fixture_script"
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "heartbeat",
+        "segment_id": "seg_1",
+        "video_time_s": 0,
+        "frame_index": 0,
+        "playback": "playing",
+        "playback_speed": 1
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "table_observation",
+        "table_id": "tbl_02",
+        "occupancy": "vacant",
+        "occupant_count": 0,
+        "readiness": "ready",
+        "reason": "tabletop_clear",
+        "confidence": 0.9,
+        "video_time_s": 0,
+        "evidence_id": "evd_0000000000000001",
+        "detections": {},
+        "timings": {}
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "table_observation",
+        "table_id": "tbl_02",
+        "occupancy": "vacant",
+        "occupant_count": 0,
+        "readiness": "ready",
+        "reason": "tabletop_clear",
+        "confidence": 0.9,
+        "video_time_s": 0,
+        "evidence_id": "evd_0000000000000001",
+        "detections": {},
+        "timings": {}
+      }
+    },
+    {
+      "path": "/evidence",
+      "body": {
+        "evidence_id": "evd_0000000000000002",
+        "table_id": "tbl_02",
+        "camera_id": "cam_oshxona_1",
+        "segment_id": "seg_1",
+        "video_time_s": 8,
+        "frame_index": 240,
+        "source_kind": "fixture_script"
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "heartbeat",
+        "segment_id": "seg_1",
+        "video_time_s": 8,
+        "frame_index": 240,
+        "playback": "playing",
+        "playback_speed": 1
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "table_observation",
+        "table_id": "tbl_02",
+        "occupancy": "unknown",
+        "occupant_count": null,
+        "readiness": "unknown",
+        "reason": "view_blocked",
+        "confidence": 0.9,
+        "video_time_s": 8,
+        "evidence_id": "evd_0000000000000002",
+        "detections": {},
+        "timings": {}
+      }
+    },
+    {
+      "path": "/evidence",
+      "body": {
+        "evidence_id": "evd_0000000000000003",
+        "table_id": "tbl_02",
+        "camera_id": "cam_oshxona_1",
+        "segment_id": "seg_1",
+        "video_time_s": 16,
+        "frame_index": 480,
+        "source_kind": "fixture_script"
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "heartbeat",
+        "segment_id": "seg_1",
+        "video_time_s": 16,
+        "frame_index": 480,
+        "playback": "playing",
+        "playback_speed": 1
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "table_observation",
+        "table_id": "tbl_02",
+        "occupancy": "vacant",
+        "occupant_count": 0,
+        "readiness": "unknown",
+        "reason": "view_cleared",
+        "confidence": 0.9,
+        "video_time_s": 16,
+        "evidence_id": "evd_0000000000000003",
+        "detections": {},
+        "timings": {}
+      }
+    },
+    {
+      "path": "/evidence",
+      "body": {
+        "evidence_id": "evd_0000000000000004",
+        "table_id": "tbl_02",
+        "camera_id": "cam_oshxona_1",
+        "segment_id": "seg_1",
+        "video_time_s": 24,
+        "frame_index": 720,
+        "source_kind": "fixture_script"
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "heartbeat",
+        "segment_id": "seg_1",
+        "video_time_s": 24,
+        "frame_index": 720,
+        "playback": "playing",
+        "playback_speed": 1
+      }
+    },
+    {
+      "path": "/observations",
+      "body": {
+        "kind": "table_observation",
+        "table_id": "tbl_02",
+        "occupancy": "vacant",
+        "occupant_count": 0,
+        "readiness": "ready",
+        "reason": "tabletop_clear",
+        "confidence": 0.9,
+        "video_time_s": 24,
+        "evidence_id": "evd_0000000000000004",
+        "detections": {},
+        "timings": {}
+      }
+    }
+  ]
+}

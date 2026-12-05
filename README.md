@@ -22,6 +22,58 @@ Try the [public FloorMind prototype](https://floormind-shift-demo.nishynair.chat
 
 The integration contract is a proposal pending team sign-off.
 
+## Run the shared fixture API
+
+From the repository root, start the Python 3.12 service with uv.
+
+```sh
+uv sync
+uv run uvicorn floormind.api:app --host 127.0.0.1 --port 8000
+```
+
+In another terminal, run F0. It starts a fresh Oshxona fixture session and sends scripted inputs through the public HTTP routes. The frame and crop images are generated diagrams labeled simulation.
+
+```sh
+uv run python -m floormind.fixtures f0
+curl http://127.0.0.1:8000/state
+```
+
+The player prints the session ID for `GET /events?session_id=…&after=0`. Part B reads `GET /venue` and polls `GET /state`. Run `uv run pytest` to check the HTTP API. The default database and incoming evidence directory are under `.floormind/`. Set `FLOORMIND_DB` or `FLOORMIND_EVIDENCE_ROOT` to use another local path. The API and the fixture player must share the same evidence directory.
+
+Use the [Part A acceptance evaluation](docs/part-a-evaluation.md) to run the contract checks and score both Oshxona replays.
+
+## Run an Oshxona replay
+
+Keep the API running and install the worker’s vision dependencies in the same Python environment. If the clip files are Git LFS pointers, run `git lfs pull` or point `--clip-root` at a local checkout with the video files. Use the same `FLOORMIND_EVIDENCE_ROOT` in both terminals if you set it.
+
+```sh
+uv pip install -r requirements-vision.txt
+uv run --no-sync python -m floormind.replay oshxona_202812
+uv run --no-sync python -m floormind.replay oshxona_202702
+```
+
+Run either command independently. Each start replaces the active session. The worker uses CPU by default. Pass `--device mps` to use Apple Metal, or `--weights /path/to/yolo26s.pt` to use local weights. Run `python -m floormind.replay --help` for playback and detector settings. Replay starts with dispatch held.
+
+Poll `GET /state` during the run and open the foreground table’s `evidence_crop_url`. `GET /events` shows the occupied confirmation after the seating hold and the feed ending. R1 applies the approximate 1.40× source-time correction and stops before file time 24.25 s. R1b runs to EOF at approximately 1× source time. Both retain the same venue, camera and table IDs. The foreground section supports occupied evidence with an unknown count. Camera readiness is off and the other sections retain `not_monitored`. The Oshxona layout uses a 50% seating-area obstruction threshold because bounding boxes near the foreground cover more than 40% while seated guests remain visible. The camera has no calibrated full roster for a complete-departure reading. Controlled readings exercise the early cue and invalidation paths as simulation.
+
+### Test Part C over HTTP
+
+For local replay integration, start the opt-in Part A service with the Python readiness policy. The standard fixture API launch leaves replay assignments disabled.
+
+```sh
+uv run --no-sync uvicorn --factory floormind.api:create_replay_app --host 127.0.0.1 --port 8000
+```
+
+Replay still starts under dispatch hold. Once the operator releases it, eligible neutral readiness checks can commit through Part A’s transaction. Physical clearing remains held with `verification_required` in this launch. The selected clips supply occupancy evidence. Use a controlled cue to exercise readiness dispatch.
+
+From the Part A checkout, run the cross-workstream check with Node and a local checkout containing Part C.
+
+```sh
+uv run python -m evals.part_c_http --part-c-checkout /path/to/part-c-checkout
+```
+
+This check starts its own loopback services and uses the real Part C worker with its scripted rehearsal model. It covers the default replay hold, controlled T1 assignments, F1 and F1b ranking and clearing holds, and O1 publication with bounded event-history coverage.
+
 ## Run Part B locally
 
 Use the [demo run sheet](docs/part-b-demo-run-sheet.md) for the walkthrough and rehearsal checks.

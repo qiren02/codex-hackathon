@@ -1,0 +1,88 @@
+{
+  "venue_id": "venue_oshxona",
+  "name": "Oshxona (Uzbek)",
+  "version": 5,
+  "units": "m",
+  "up_axis": "y",
+  "room": {"width": 6.0, "depth": 12.0},
+  "entrance": {"entity_id": "ent_main", "position": {"x": 1.5, "z": 0.5}},
+  "camera": {
+    "camera_id": "cam_oshxona_1",
+    "frame_width": 1272,
+    "frame_height": 720,
+    "footage_kind": "real",
+    "readiness_mode": "off",
+    "obstruction_fraction": 0.50,
+    "ignore_polygons": [
+      [[0, 0], [1271, 0], [1271, 4], [0, 4]],
+      [[0, 42], [367, 42], [367, 75], [0, 75]],
+      [[915, 634], [1136, 634], [1136, 670], [915, 670]],
+      [[1266, 0], [1271, 0], [1271, 719], [1266, 719]],
+      [[0, 716], [1271, 716], [1271, 719], [0, 719]]
+    ],
+    "replays": [
+      {
+        "replay_id": "oshxona_202812",
+        "segment_id": "seg_1",
+        "clip": "assets/replay/VID_20261204_202812.mp4",
+        "time_scale": 1.4,
+        "usable_until_s": 24.25,
+        "source_clock_start": "2026-09-21T12:35:16"
+      },
+      {
+        "replay_id": "oshxona_202702",
+        "segment_id": "seg_1",
+        "clip": "assets/replay/VID_20261204_202702.mp4",
+        "time_scale": 1.0,
+        "usable_until_s": null,
+        "source_clock_start": "2026-09-21T12:29:16"
+      }
+    ]
+  },
+  "tables": [
+    {
+      "table_id": "tbl_01", "label": "T1", "capacity": 2,
+      "asset_id": "asset_table_2top", "monitored": false,
+      "position": {"x": 1.2, "z": 5.2}, "size": {"w": 0.8, "d": 0.8}, "rotation_deg": 0,
+      "region": {
+        "seating_polygon": [[165, 158], [415, 148], [456, 251], [408, 296], [316, 331], [214, 354], [175, 295]],
+        "tabletop_polygon": [[241, 221], [322, 209], [364, 244], [280, 295]],
+        "fixed_items": [[[253, 223], [276, 220], [284, 232], [258, 233]]]
+      }
+    },
+    {
+      "table_id": "tbl_02", "label": "T2", "capacity": 4,
+      "asset_id": "asset_table_4top", "monitored": true,
+      "position": {"x": 3.0, "z": 9.1}, "size": {"w": 1.2, "d": 0.8}, "rotation_deg": 0,
+      "region": {
+        "seating_polygon": [[299, 350], [472, 279], [626, 260], [690, 298], [729, 365], [824, 411], [888, 567], [819, 710], [433, 710], [308, 562], [276, 423]],
+        "tabletop_polygon": [[427, 383], [528, 339], [799, 496], [590, 629]],
+        "fixed_items": [
+          [[481, 361], [536, 348], [571, 376], [510, 403]],
+          [[576, 483], [627, 464], [666, 488], [608, 542]]
+        ]
+      }
+    },
+    {
+      "table_id": "tbl_03", "label": "T3", "capacity": 4,
+      "asset_id": "asset_table_4top", "monitored": false,
+      "position": {"x": 3.2, "z": 2.9}, "size": {"w": 1.2, "d": 0.8}, "rotation_deg": 0,
+      "region": {
+        "seating_polygon": [[465, 83], [657, 60], [724, 102], [709, 161], [672, 209], [493, 230], [465, 183]],
+        "tabletop_polygon": [[541, 133], [628, 115], [706, 146], [589, 184]],
+        "fixed_items": [[[575, 143], [606, 135], [630, 148], [601, 160]]]
+      }
+    },
+    {
+      "table_id": "tbl_04", "label": "T4", "capacity": 2,
+      "asset_id": "asset_table_2top", "monitored": false,
+      "position": {"x": 4.8, "z": 5.1}, "size": {"w": 0.8, "d": 0.8}, "rotation_deg": 0,
+      "region": {
+        "seating_polygon": [[724, 124], [874, 132], [1037, 188], [1071, 261], [1012, 351], [928, 425], [851, 399], [739, 351], [697, 278], [707, 213]],
+        "tabletop_polygon": [[722, 221], [809, 189], [981, 266], [915, 313]],
+        "fixed_items": [[[826, 226], [854, 215], [881, 231], [852, 245]]]
+      }
+    }
+  ],
+  "staff_roles": ["server"]
+}

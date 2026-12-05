@@ -201,16 +201,16 @@ The worker reports **two facts**. The server derives the 4-state label.
 C's **timed path** starts from a cue that fires **before** the 10 s "vacant" rule completes.
 
 - **When the worker sends it:** a table is `occupied`, all reliably tracked seated guests have left its seating area, and no seated guest remains for `cue_confirm_s` of source video time (default **1.0 s**, several samples). Visibility must be usable. A partial departure may update the count but never opens a complete `likely_departure` cue or implies vacancy; an uncertain remaining count produces no cue.
-- **Payload:** `POST /observations` with `kind: likely_departure` and `{ observation_id, table_id, video_time_s, cue_started_at, evidence_id, visibility, confidence, detections }`.
+- **Payload:** `POST /observations` with `kind: likely_departure` and `{ observation_id, table_id, video_time_s, cue_started_at, evidence_id, visibility, confidence, detections }`. Use `visibility: usable`, a UTC wall `cue_started_at`, and the registered evidence ID for the same table and source time. Observed replay requires `detections: {complete_departure: true, seated_remaining: 0}` with a boolean `true` and integer `0`. Scripted fixture cues may omit those flags. Explicitly incomplete or uncertain detections are rejected in either mode.
 - **What the server does:**
   - opens an **incident** (`inc_NN`, status `open`);
   - attaches a wall-clock **deadline** `expires_at = received_at + cue_ttl_s` (default 20 s ⚠ APPROVE);
   - emits `likely_departure`.
-  - **The stabilised table facts don't change.**
+  - **The stabilised table facts don't change.** The `likely_departure` event provides `observation_id`, `incident_id`, `cue_started_at`, `received_at` and `expires_at` for consumers. The `task_assigned` event provides the event commit timestamp and an `assigned_at` UTC timestamp for the task. B records when the staff UI first presents the actionable task.
   - A retry with the same `observation_id` returns the same incident.
 - **Invalidation command:** the worker posts `POST /observations` with `kind: likely_departure_invalidated`, a new `observation_id`, `invalidates_observation_id` (the original cue), `table_id`, `video_time_s`, `reason: guest_returned|view_blocked`, and `evidence_id` for the returning guest or blocked view. A resolves the original cue to its incident and invalidates it even if stabilized occupancy remains `occupied`. A repeated invalidation is idempotent; a wrong-table/session cue reference is rejected. A also invalidates open cues on stale/feed-loss conditions without waiting for a worker command. All emit `likely_departure_invalidated` with the original cue and incident IDs. If vacancy is confirmed, the incident stays open and links the state event, but later contradictory occupancy or lost evidence still invalidates it.
-- **Expiry:** after `expires_at`, the incident's timed decision can no longer commit (`expired`). The server emits `incident_expired`.
-- **Speed target:** C measures against a **3-second** goal from the moment people leave to an actionable task in the staff UI. A's share is the cue confirmation (≈1 s) plus the commit (< 50 ms). To make it, the worker samples **4×/s** during cue watch, C polls events every **250 ms**, and B polls state every **500 ms**. All are settings, measured on the day. The 3 s performance target is separate from the 20 s validity TTL: a task delivered at 4 s may be valid but fails the speed target. Record both results.
+- **Expiry:** at or after `expires_at`, the incident's timed decision can no longer commit (`expired`). The server checks the deadline again after assignment policy runs and as it prepares to persist the assignment. The server emits `incident_expired`.
+- **Speed target:** C measures against a **3-second** goal from the moment people leave to an actionable task in the staff UI. A's share is the cue confirmation (≈1 s) plus the commit (< 50 ms). To make it, the worker samples **4×/s** during cue watch, C polls events every **250 ms**, and B polls state every **500 ms**. All are settings, measured on the day. The 3 s performance target is separate from the 20 s validity TTL: a task delivered at 4 s may be valid but fails the speed target. Record both results. Observation events retain worker-supplied `timings` with `frame_read_at` and `detection_completed_at`, plus `cue_created_at` for a departure cue when supplied.
 
 ---
 
@@ -224,7 +224,8 @@ Per session: `feed.status`, `feed.last_new_frame_video_s`, `feed.last_new_frame_
 **Same-state refresh:** the worker re-sends a confident reading about every 5 s of video time.
 - If the facts are unchanged, the server updates `last_reliable_video_s` and `evidence_id`; there's no `table_rev` bump.
 - It emits **`table_evidence_refreshed` only when that table has an open incident, candidate or task awaiting an outcome**, so C can use the new evidence (e.g. to resolve). Otherwise it emits nothing, so the agent isn't re-triggered.
-- Late observations never overwrite newer facts.
+- A refresh event carries the evidence reference and a `table` projection with the current facts and reliability time. For historical coverage, use the reliability timestamps supported by the event stream and count intervals beyond the freshness window as unknown. Routine refreshes may update the current snapshot without adding a historical event.
+- Late observations never overwrite newer facts. After a feed failure, a recovering table reading must come from a frame later than the last frame at invalidation. For a table that ages out while the feed is playing, the frame that triggered staleness can itself carry a new reliable reading.
 
 | Situation | Detected by | `feed.status` | Effect |
 |---|---|---|---|
@@ -262,8 +263,8 @@ Per session: `feed.status`, `feed.last_new_frame_video_s`, `feed.last_new_frame_
 | `POST /evidence` | `{ evidence_id, table_id, camera_id, segment_id, video_time_s, frame_index, source_kind, files: { frame, crop } }` | Checks local files, frame identity and table binding (§7). Multiple table crops may share one frame; registration alone never refreshes a fact. |
 | `POST /observations` `kind: likely_departure` | see §6 | opens an incident with a deadline |
 | `POST /observations` `kind: likely_departure_invalidated` | see §6 | invalidates the referenced cue even without a fact change |
-| `POST /observations` `kind: table_observation` | `{ table_id, occupancy, occupant_count, readiness, reason, confidence, video_time_s, evidence_id?, detections, timings }` | A change → `table_state_changed` (content-based event ID). The same facts → refresh (§7). |
-| `POST /observations` `kind: heartbeat` | `{ video_time_s, segment_id, frame_index, playback, playback_speed }` | Feed health only; no event unless the status changes. |
+| `POST /observations` `kind: table_observation` | `{ table_id, occupancy, occupant_count, readiness, reason, confidence, video_time_s, frame_index?, evidence_id?, detections, timings }` | A change → `table_state_changed` (content-based event ID). The same facts → refresh (§7). The server ignores known repeated frames even when a reading has no evidence attachment. |
+| `POST /observations` `kind: heartbeat` | `{ video_time_s, segment_id, frame_index, playback, playback_speed, frame_hash?, frame_sha256? }` | Feed health only; no event unless the status changes. Optional hashes let the server identify repeated imagery. |
 
 ### 8.2 Host, staff, operator (B's screens or the fixture)
 
@@ -286,9 +287,51 @@ Per session: `feed.status`, `feed.last_new_frame_video_s`, `feed.last_new_frame_
 | `POST /candidates/{id}/verification` [P0] | `{ verification_id, verdict: supported\|contradicted\|insufficient\|unavailable, origin: independent_runtime\|test_harness, verifier_id, checked_evidence_ids, checked_table_rev, checked_at, notes }` | Stores a candidate-bound verdict before assignment, emitting `candidate_verification_recorded`. Validates evidence/table/session binding (§9). Runtime verdicts require an independent verifier; harness verdicts are accepted only in fixture sessions and labeled simulation. A task inherits the record on assignment. |
 | `POST /tasks/{id}/resolve` [P0] | `{ evidence_id }` | `clear_table`: runs `can_resolve`, updates physical outcome and task → `resolved`. A completed `readiness_check` updates only `physical_outcome` (§9), keeping task `completed` |
 | `POST /tasks/{id}/unresolve` [P0] | `{ reason }` | `clear_table` → `unresolved`; completed `readiness_check` updates only `physical_outcome.status: unresolved` |
-| `POST /owner/summary` [P0] | `{ summary_id, window: {from_video_s, to_video_s}, coverage, constraints: [{ kind: reset_delay\|ready_not_seated\|table_mix_mismatch\|capacity_occupied\|insufficient_evidence, evidence_ids, observed_delay_s? }], next_action, value_scenario?: { inputs, assumptions, estimate } }` | Stores the latest summary (`owner_summary_recorded`); shown in the snapshot. The table history comes from `GET /events`. |
+| `POST /owner/summary` [P0] | O1 test envelope below | Stores the latest summary and emits `owner_summary_recorded`. Returns `{ summary_id, revision }`. |
 
 `depends_on` = `{ "table_rev": {"tbl_01": 3, "tbl_02": 4, "tbl_03": 1, "tbl_04": 1}, "demand_rev": 2, "staff_rev": 7, "candidate_rev": 3 }` (§10).
+
+For interoperability with the original Part C worker, the server also accepts `prp_` proposal IDs, `hold` decisions with `choice: propose`, and ranking choices of the form `order:<ordered candidate IDs>` when the order exactly matches `candidate_ids`. Decision records expose the canonical choice and the audit event retains `submitted_choice`. Ranking, evidence, and dispatch checks apply to both forms.
+
+### Owner summary test envelope (O1)
+
+This is the implemented O1 envelope under the [shared build contract](build-contract.md). Final team sign-off remains open.
+
+The request includes `session_id`, `command_id`, a nonempty `summary_id`, and `status` (`available`, `insufficient_evidence`, or `unavailable`). For `available` and `insufficient_evidence`, it also includes:
+
+- `window` with finite, nonnegative `from_video_s` and `to_video_s` in source seconds, ordered from start to end.
+- A nonempty `source` identifying the publisher or input history, a nonnegative integer `sample_size`, and a `coverage` object. The test publisher supplies `observed_s`, `unknown_s`, `overlap_s`, and any `limits` in coverage. Supplied durations are finite, nonnegative and bounded by the summary window. Keep unknown and overlapping intervals visible in the supplied coverage and interpretation.
+- A summary-level `evidence_ids` array and a `constraints` array. Each constraint contains `kind` and its own `evidence_ids`; it may include a nonnegative `observed_delay_s`. The four constraint kinds are `reset_delay`, `ready_not_seated`, `table_mix_mismatch`, and `capacity_occupied`. A constraint with `kind: insufficient_evidence` can describe a coverage gap. Evidence arrays can be empty and every supplied ID must refer to this session.
+- `next_action`, which the test publisher sets to a text recommendation or `null`, and an optional `value_scenario` with `inputs`, `assumptions`, and `estimate`.
+
+An `unavailable` write can omit the remaining summary fields. Any supplied window, source, sample size, coverage, constraints, and evidence are validated as above. Report a window that was evaluated but had inadequate coverage as `insufficient_evidence`, with the measured sample size and coverage limits.
+
+For the original Part C history publisher, the service also accepts the summary with `coverage.unit: source_seconds`, bounded `known_s` and `unknown_s`, `coverage.sample_size`, `coverage.sources`, and evidence IDs in the constraints. In either envelope, source-seconds coverage supplies `known_s`, `unknown_s` and `denominator_s`. Known and unknown time add up to the denominator, which matches the window duration when a window is supplied. For the history envelope, the service lifts the supplied count, sources and evidence references into the canonical snapshot while preserving the supplied coverage. An available result requires covered time, supporting evidence and sources. An insufficient-evidence result with no supplied source is labeled `unknown`.
+
+Example `POST /owner/summary` body after the F0 run. The session ID stands for the current F0 session.
+
+```json
+{
+  "session_id": "ses_20261205T040000_abcd",
+  "command_id": "cmd_o1_insufficient",
+  "summary_id": "sum_f0_blocked",
+  "status": "insufficient_evidence",
+  "window": {"from_video_s": 8, "to_video_s": 16},
+  "source": "fixture_agent_stub",
+  "sample_size": 0,
+  "coverage": {
+    "observed_s": 0,
+    "unknown_s": 8,
+    "overlap_s": 0,
+    "limits": ["The camera view was blocked throughout this interval."]
+  },
+  "evidence_ids": ["evd_0000000000000002"],
+  "constraints": [
+    {"kind": "insufficient_evidence", "evidence_ids": ["evd_0000000000000002"]}
+  ],
+  "next_action": "Collect a usable tabletop view."
+}
+```
 
 ### Concrete command/response examples
 
@@ -591,7 +634,7 @@ assigned ──ack──> acknowledged ──report-done──> reported_done �
 
 The service derives verifier actor/provenance from the validated `origin`; clients cannot relabel harness records as independent.
 
-Every task exposes `physical_outcome: { status: pending|resolved|unresolved|not_applicable, evidence_id: string|null, evaluated_at: UTC|null, provenance: observed|simulation|null }`. Physical checks start `pending`; guest checks use `not_applicable`. Later qualifying evidence updates this field through `/resolve`; `/unresolve` records a failed/unsupported outcome. Emit `task_outcome_updated` for completed checks. A readiness check remains `completed` after its staff report, its assignee stays free, and later outcome evidence never reopens the task. Fixture outcome evidence produces `provenance: simulation` and is displayed as a simulated outcome. Clear-table lifecycle statuses remain as above.
+Every task exposes `physical_outcome: { status: pending|resolved|unresolved|not_applicable, evidence_id: string|null, evaluated_at: UTC|null, provenance: observed|simulation|null }`. Physical checks start `pending`; guest checks use `not_applicable`. Later qualifying evidence updates this field through `/resolve`; `/unresolve` records a failed/unsupported outcome. Emit `task_outcome_updated` for completed checks. A readiness check remains `completed` after its staff report, its assignee stays free, and later outcome evidence never reopens the task. Resolved and unresolved fixture outcomes carry `provenance: simulation`. Clear-table lifecycle statuses remain as above.
 
 ---
 
@@ -795,7 +838,7 @@ Evidence resources for F1 (same session/venue as the snapshot):
 ```
 
 - `ranking` is `null` when unavailable; `ranking.candidate_ids: []` means "current and empty".
-- `owner_summary.status` is `available` | `insufficient_evidence` | `unavailable`.
+- A fresh session starts with `owner_summary: {"status": "unavailable"}`. After a successful write, `GET /state` returns the latest summary in the canonical envelope, excluding `session_id` and `command_id`. The `owner_summary_recorded` event has the same payload with actor `agent` and provenance `inferred`. B renders the supplied window, sample size, source, coverage, evidence, constraints, and next action when present. The table history comes from `GET /events`.
 - `eligible_for_new_task` = checked in, available and not busy. B displays these values and never computes them.
 
 ### Events
@@ -834,6 +877,9 @@ Types:
 **R1b expectations:** `POST /sessions` selects `replay_id: oshxona_202702` in replay mode. Run from zero to EOF at approximately source-time 1×; foreground occupancy remains occupied after initialization, with no complete-table departure or readiness claim. Use a new session ID and reset all runtime state even after R1. Reject old-session writes and drop late snapshots; never infer changes across the source-time gap.
 
 ### T1 — timed readiness [P0]
+
+Run `uv run python -m floormind.timed_demo` and `uv run python -m floormind.timed_demo --choice wait` against the HTTP service. The stub identifies its simulated decisions with `model_output.source: fixture_agent_stub`. The runner measures cue receipt to the first actionable API snapshot. Staff UI render and real onset remain separate measurements.
+
 | # | Input | Expected (harness) |
 |---|---|---|
 | 1 | `tbl_01` occupied; Aisha available; dispatch released | — |

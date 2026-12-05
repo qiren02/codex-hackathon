@@ -1,0 +1,1 @@
+"""FloorMind shared state service."""

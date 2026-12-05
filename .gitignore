@@ -4,3 +4,8 @@ test-results/
 playwright-report/
 .browsers/
 .scratch/
+
+.venv/
+__pycache__/
+.pytest_cache/
+.floormind/
