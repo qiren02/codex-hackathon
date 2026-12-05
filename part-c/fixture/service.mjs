@@ -472,7 +472,7 @@ export function createFixture({clock = Date.now} = {}) {
   return {fetch: fetchFixture};
 }
 
-export async function startFixture({clock, port = 0, page} = {}) {
+export async function startFixture({clock, port = 0, page, onRender} = {}) {
   const fixture = createFixture({clock});
   const server = createServer(async (request, response) => {
     try {
@@ -488,6 +488,13 @@ export async function startFixture({clock, port = 0, page} = {}) {
       }
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
+      if (onRender && request.method === 'POST' && request.url === '/fixture/render') {
+        const render = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        onRender(render);
+        response.writeHead(204);
+        response.end();
+        return;
+      }
       const result = await fixture.fetch(`http://fixture.local${request.url}`, {
         method: request.method, body: chunks.length ? Buffer.concat(chunks) : undefined,
       });

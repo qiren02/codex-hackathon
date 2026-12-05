@@ -19,7 +19,7 @@ For the T1 staff surface on a host that permits a localhost listener:
 node part-c/fixture/viewer.mjs
 ```
 
-Open the printed local URL and follow the terminal prompts. Match the first actionable render timestamp in **Run evidence** or the browser console to the terminal cue, inference and assignment record by session, incident and task ID. Calculate wall time from fixture cue to browser render and report that alongside the three-second goal. The absolute assignment deadline is a separate check.
+Open the printed local URL and follow the terminal prompts. **Run evidence** displays the first actionable render. The terminal records the matching cue, inference, assignment and browser render timestamps with their session, incident and task IDs. The record reports the three-second delivery goal and the assignment deadline separately.
 
 ## Connect the worker to Part A
 

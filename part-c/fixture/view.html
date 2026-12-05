@@ -135,6 +135,9 @@
           at: new Date().toISOString(), mode: 'fixture_browser'};
         rendered.set(key, record);
         console.info('floormind_first_actionable', JSON.stringify(record));
+        void fetch('/fixture/render', {
+          method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(record),
+        }).catch(() => {});
         paintAudit();
       }));
     }
