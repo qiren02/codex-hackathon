@@ -40,7 +40,7 @@ Source specs: [Part A](04-part-a-perception-spec.md), [Part B](semantic-twin-spe
 - Start B with `GET /venue` and complete `GET /state` snapshots. The proposed B interval is 500 ms. C reads session-scoped `GET /events`; the proposed interval is 250 ms. Apply newer revisions within a session. On a confirmed session change, retire old requests and reset the cursor, selection and evidence.
 - Keep observation, decision, independent verification, assignment validation, staff report and physical outcome visible as distinct facts. A dispatch hold still allows recommendations. An acknowledged assignment keeps its assignee. A staff report releases the staff commitment under the lifecycle rules and leaves physical resolution open.
 - Keep video replay, fixture events, external inputs, live model output and deterministic check outputs labeled. A clip displayed in Live Feed does not establish any connection to the current state without a matching session and evidence reference. Fixture replay and live replay share interfaces.
-- The Twin, Live Feed and Raw Data tabs use the same accepted state where relevant. Home resets the camera and selection. Ask the agent uses labeled sample answers until C supplies an approved query interface.
+- The Twin, Live Feed and Owner Report tabs use the same accepted state where relevant. Home resets the camera and selection. Ask the agent uses labeled sample answers until C supplies an approved query interface.
 
 ## Shared checks
 

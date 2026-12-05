@@ -10,6 +10,8 @@ import { initialView, updateView } from './state'
 import { FloorSurface, TableFurniture } from './Furniture'
 import { StaffPanel } from './StaffPanel'
 import { DecisionEvidence } from './DecisionEvidence'
+import { OwnerReport } from './OwnerReport'
+import { OwnerSummary } from './OwnerSummary'
 import type { StaffActionableEvent, StaffCommand } from './StaffPanel'
 import './style.css'
 
@@ -18,7 +20,7 @@ const footage = [
   new URL('../assets/replay/VID_20261204_202812.mp4', import.meta.url).href,
 ]
 const supportsWebGL = !!document.createElement('canvas').getContext('webgl2')
-const tabs = ['Twin', 'Live Feed', 'Raw Data'] as const
+const tabs = ['Twin', 'Live Feed', 'Owner Report'] as const
 
 type OperatorAttempt = {
   session: string
@@ -239,12 +241,8 @@ function App() {
         </select></label>
         <video key={clip} src={footage[clip]} controls playsInline preload="metadata" />
       </>}
-      {tab === 'Raw Data' && <>
-        <h1>Raw Data</h1>
-        <p className="session-source">{sourceLabel} · Revision {snapshot.revision}</p>
-        {fixtureLabel && <p className="session-source">{fixtureLabel}</p>}
-        <pre>{JSON.stringify(snapshot.raw ?? { ...snapshot, tables }, null, 2)}</pre>
-      </>}
+      {tab === 'Owner Report' && <OwnerReport snapshot={snapshot} connectionError={connectionError}
+        sourceLabel={fixtureLabel ? `${sourceLabel} · ${fixtureLabel}` : sourceLabel} />}
       <div hidden={tab !== 'Twin'}>
         <header className="heading"><div><h1>Shift floor</h1><p className="session-source">{sourceLabel}</p>
           {fixtureLabel && <p className="session-source">{fixtureLabel}</p>}{connectionError && <p role="status">{connectionError}</p>}</div>
@@ -440,18 +438,7 @@ function App() {
                 {member.available ? 'Mark unavailable' : 'Mark available'} · {member.name}
               </button>)}
           </section>
-          <section className="queue owner" aria-label="Owner summary">
-            <h2>Owner summary</h2>
-            <p>{owner?.status === 'available' ? owner.next_action ?? 'No next action supplied' :
-              owner?.status === 'insufficient_evidence' ? 'Insufficient evidence' : 'Summary unavailable'}</p>
-            {owner?.source && <p>Summary source: {owner.source}</p>}
-            {owner?.sample_size != null && <p>Sample size: {owner.sample_size}</p>}
-            {!!owner?.evidence_ids?.length && <p>Summary evidence: {owner.evidence_ids.join(', ')}</p>}
-            {owner?.window && <p>Source time {owner.window.from_video_s}–{owner.window.to_video_s} s</p>}
-            {owner?.coverage != null && <details><summary>Observation coverage</summary><pre>{JSON.stringify(owner.coverage, null, 2)}</pre></details>}
-            {owner?.constraints?.map((constraint, index) => <p key={index}>{constraint.kind.replaceAll('_', ' ')}
-              {!!constraint.evidence_ids?.length && ` · Evidence ${constraint.evidence_ids.join(', ')}`}</p>)}
-          </section>
+          <OwnerSummary className="queue owner" owner={owner} />
           </div>
         </div>
       </div>
