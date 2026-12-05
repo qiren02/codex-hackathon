@@ -38,4 +38,10 @@ FLOORMIND_APPROVED_MODEL_ADAPTER=/absolute/path/to/team-approved-model.mjs \
 node part-c/smoke-model.mjs
 ```
 
+To calculate and publish the current session's owner summary from authoritative event history:
+
+```sh
+FLOORMIND_STATE_URL=http://127.0.0.1:8000 node part-c/run.mjs --owner-summary
+```
+
 The adapter and team approvals are prerequisites for a live run. The fixture rehearsal supports local development while the team confirms the shared event payloads, fixture, verifier and owner-summary envelope.
