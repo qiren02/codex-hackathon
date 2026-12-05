@@ -198,7 +198,10 @@ async function publishRanking({client, model, clock, state, input, work}) {
       });
       response = await Promise.race([model.choose({...modelInput, signal}), aborted]);
       choice = response?.choice;
-      if (choice === 'abstain' && typeof response.reason === 'string' && response.reason.trim()) {
+      if (response?.refusal) {
+        status = 'failed';
+        reason = 'The model refused the ranking request.';
+      } else if (choice === 'abstain' && typeof response.reason === 'string' && response.reason.trim()) {
         status = 'failed';
         reason = 'The model abstained from ordering the pending work.';
       } else if (!orders.has(choice) || typeof response.reason !== 'string' || !response.reason.trim()) {
