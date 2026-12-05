@@ -380,6 +380,7 @@ export function createFixture({clock = Date.now} = {}) {
           task.status = 'acknowledged';
           emit('task_acknowledged', task, 'staff');
         } else {
+          if (!['done', 'assisted', 'table_ready', 'table_not_ready'].includes(body.outcome)) return rejected('invalid_staff_outcome');
           const staff = state.staff.find(item => item.staff_id === body.staff_id);
           task.reported = {outcome: body.outcome, at: now(), video_time_s: state.video_time_s, note: body.note ?? null};
           task.status = task.task_type === 'readiness_check' ? 'completed' : 'reported_done';
