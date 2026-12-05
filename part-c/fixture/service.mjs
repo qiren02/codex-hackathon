@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 
 const venue = {
   venue_id: 'venue_oshxona',
@@ -446,6 +447,11 @@ export async function startFixture({clock, port = 0, page} = {}) {
   const fixture = createFixture({clock});
   const server = createServer(async (request, response) => {
     try {
+      if (request.url === '/surface.mjs' && page) {
+        response.writeHead(200, {'content-type': 'text/javascript; charset=utf-8'});
+        response.end(await readFile(new URL('surface.mjs', import.meta.url)));
+        return;
+      }
       if (request.url === '/' && page) {
         response.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
         response.end(page);
