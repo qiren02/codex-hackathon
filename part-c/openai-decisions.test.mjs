@@ -45,17 +45,31 @@ test('ranking preserves the supplied orders and abstention without sending staff
     assert.deepEqual(request.questions[0].choices.map(option => option.value), options);
     assert.match(request.questions[0].choices[0].description, /clearing at tbl_01 .*2 seats.* then clearing at tbl_02 .*4 seats/);
     assert.match(request.questions[0].choices[1].description, /clearing at tbl_02 .*4 seats.* then clearing at tbl_01 .*2 seats/);
-    assert.equal(request.input[0].content[0].data.eligible_server_count, 1);
+    assert.match(request.questions[0].choices[0].description, /pending since source second 30/);
+    const {data} = request.input[0].content[0];
+    assert.deepEqual(data.waiting_parties, [
+      {size: 4, ready_alternatives: [{table_id: 'tbl_03', capacity: 4}]},
+      {size: 5, ready_alternatives: []},
+    ]);
+    assert.equal(data.eligible_server_count, 1);
     assert.doesNotMatch(body, /Private Staff Name/);
+    assert.doesNotMatch(body, /private-party/);
     return answer('ranking_order', 'abstain');
   }});
   assert.equal((await model.choose({
     kind: 'ranking', options, facts: {
       candidates: [
-        {candidate_id: 'cnd_1', table_id: 'tbl_01', task_type: 'clear_table'},
-        {candidate_id: 'cnd_2', table_id: 'tbl_02', task_type: 'clear_table'},
+        {candidate_id: 'cnd_1', table_id: 'tbl_01', task_type: 'clear_table', created_video_s: 30},
+        {candidate_id: 'cnd_2', table_id: 'tbl_02', task_type: 'clear_table', created_video_s: 45},
       ],
-      tables: [{table_id: 'tbl_01', capacity: 2}, {table_id: 'tbl_02', capacity: 4}],
+      waiting_parties: [{size: 4, party_id: 'private-party-1'}, {size: 5, party_id: 'private-party-2'}],
+      tables: [
+        {table_id: 'tbl_01', capacity: 2},
+        {table_id: 'tbl_02', capacity: 4},
+        {table_id: 'tbl_03', capacity: 4, occupancy: 'vacant', readiness: 'ready', evidence_current: true},
+        {table_id: 'tbl_04', capacity: 6, occupancy: 'vacant', readiness: 'ready', evidence_current: false},
+        {table_id: 'tbl_05', capacity: 6, occupancy: 'occupied', readiness: 'ready', evidence_current: true},
+      ],
       staff: [{name: 'Private Staff Name', role: 'server', eligible_for_new_task: true}],
     },
   })).choice, 'abstain');

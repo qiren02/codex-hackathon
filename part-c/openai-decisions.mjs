@@ -7,7 +7,8 @@ function rankingChoices(options, {candidates = [], tables = []}) {
     const table = tables.find(item => item.table_id === candidate.table_id);
     const seats = table ? `, ${table.capacity} seats` : '';
     const work = candidate.task_type === 'clear_table' ? 'clearing' : 'pending work';
-    return [candidate.candidate_id, `${work} at ${candidate.table_id} (${candidate.candidate_id}${seats})`];
+    const age = Number.isFinite(candidate.created_video_s) ? `, pending since source second ${candidate.created_video_s}` : '';
+    return [candidate.candidate_id, `${work} at ${candidate.table_id} (${candidate.candidate_id}${seats}${age})`];
   }));
   return options.map(value => {
     if (value === 'abstain') return {value, description: 'Do not publish a ranking when the supplied facts cannot support an order.'};
@@ -15,6 +16,16 @@ function rankingChoices(options, {candidates = [], tables = []}) {
     const work = order.map(id => descriptions.get(id) ?? id).join(', then ');
     return {value, description: `Prioritize ${work}.`};
   });
+}
+
+function partySeating({waiting_parties = [], tables = []}) {
+  const readyTables = tables.filter(table => table.occupancy === 'vacant' &&
+    table.readiness === 'ready' && table.evidence_current);
+  return waiting_parties.map(({size}) => ({
+    size,
+    ready_alternatives: readyTables.filter(table => table.capacity >= size)
+      .map(({table_id, capacity}) => ({table_id, capacity})),
+  }));
 }
 
 function decisionRequest(kind, options, facts) {
@@ -44,12 +55,12 @@ function decisionRequest(kind, options, facts) {
   if (kind !== 'ranking') throw new TypeError('Unsupported Part C decision kind.');
   return {
     name: 'ranking_order',
-    instructions: 'Select an order for all pending work. A ready alternative must be vacant, ready, supported by current evidence, and large enough for the waiting party. If the party has no such alternative, prioritize clearing a table that seats it. If nobody is waiting or there is a suitable ready alternative, prefer older pending work (lower created_video_s). Abstain if the facts cannot support an order.',
+    instructions: 'Select an order for all pending work. Each waiting party has a ready_alternatives list of vacant, ready tables with current evidence and enough seats. Only a party with an empty list can increase the priority of clearing a table that fits it. If every waiting party has a ready alternative or nobody is waiting, put the oldest work first (lowest created_video_s), regardless of table capacity. Abstain if the facts cannot support an order.',
     choices: rankingChoices(options, facts),
     data: {
       candidates: (facts.candidates ?? []).map(({candidate_id, table_id, task_type, created_video_s}) =>
         ({candidate_id, table_id, task_type, created_video_s})),
-      waiting_party_sizes: (facts.waiting_parties ?? []).map(party => party.size),
+      waiting_parties: partySeating(facts),
       tables: (facts.tables ?? []).map(({table_id, capacity, occupancy, readiness, evidence_current}) =>
         ({table_id, capacity, occupancy, readiness, evidence_current})),
       eligible_server_count: (facts.staff ?? []).filter(person => person.role === 'server' && person.eligible_for_new_task).length,

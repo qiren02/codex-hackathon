@@ -67,6 +67,41 @@ test('F1 and F1b publish the ordered queue while dispatch stays on hold', async 
   }
 });
 
+test('the Decisions request distinguishes F1b ready seating and publishes the matching order after host check-in', async () => {
+  for (const alternativeReady of [false, true]) {
+    const requests = [];
+    const model = createModel({env: {OPENAI_API_KEY: 'fixture-key'}, fetchImpl: async (_url, {body}) => {
+      const request = JSON.parse(body);
+      const {waiting_parties: parties} = request.input[0].content[0].data;
+      const [{name, choices}] = request.questions;
+      requests.push({parties, choices});
+      const needsClearing = parties.some(party => party.ready_alternatives.length === 0);
+      return Response.json({answers: [{type: 'choice', name, choice: choices[needsClearing ? 1 : 0].value}]});
+    }});
+    const {bothPending, scenario, run} = await setup({alternativeReady, model});
+    const before = await bothPending();
+    assert.deepEqual(before.ranking.candidate_ids, ['cnd_1', 'cnd_2']);
+    assert.equal(before.candidates.filter(candidate => candidate.status === 'pending').length, 2);
+    assert.deepEqual(requests[0].parties, []);
+
+    await scenario.addDemand();
+    const state = await run();
+    const expected = alternativeReady ? ['cnd_1', 'cnd_2'] : ['cnd_2', 'cnd_1'];
+    const request = requests.at(-1);
+    assert.deepEqual(request.parties, [{
+      size: 4,
+      ready_alternatives: alternativeReady ? [{table_id: 'tbl_03', capacity: 4}] : [],
+    }]);
+    assert.deepEqual(request.choices.map(choice => choice.value), ['order:cnd_1,cnd_2', 'order:cnd_2,cnd_1', 'abstain']);
+    assert.equal(state.ranking.status, 'current');
+    assert.deepEqual(state.ranking.candidate_ids, expected);
+    assert.match(state.ranking.items[0].reason, alternativeReady ? /T3 is ready and seats 4/ : /No suitable table is ready/);
+    const audit = state.decisions.find(decision => decision.decision_id === state.ranking.decision_id);
+    assert.equal(audit.model_output.raw_choice, `order:${expected.join(',')}`);
+    assert.equal(state.tasks.length, 0);
+  }
+});
+
 test('a suitable alternative arriving during inference supersedes the first response and queues one follow-up', async () => {
   let startDemandRanking;
   let finishOldRanking;
@@ -324,7 +359,7 @@ test('malformed ranking output stays auditable without serializing adapter diagn
 test('the Decisions adapter audits an invalid ranking without replacing the stale order', async () => {
   const model = createModel({env: {OPENAI_API_KEY: 'fixture-key'}, fetchImpl: async (_url, {body}) => {
     const request = JSON.parse(body);
-    const hasDemand = request.input[0].content[0].data.waiting_party_sizes.length > 0;
+    const hasDemand = request.input[0].content[0].data.waiting_parties.length > 0;
     const choice = hasDemand ? 'order:cnd_2,cnd_2' : request.questions[0].choices[0].value;
     return Response.json({answers: [{type: 'choice', name: 'ranking_order', choice}]});
   }});
