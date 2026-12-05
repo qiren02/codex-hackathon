@@ -270,7 +270,7 @@ export function createFixture({clock = Date.now} = {}) {
     }
     if (path === '/decisions') {
       const existing = currentDecision(body.decision_id);
-      if (existing) return ok({decision_id: existing.decision_id, ranking_published: state.ranking?.decision_id === existing.decision_id});
+      if (existing) return ok({decision_id: existing.decision_id, recorded: true, ranking_published: state.ranking?.decision_id === existing.decision_id});
       const decision = {...body, commit_result: null};
       state.decisions.push(decision);
       const pending = state.candidates.filter(candidate => candidate.status === 'pending').map(item => item.candidate_id);
@@ -282,7 +282,7 @@ export function createFixture({clock = Date.now} = {}) {
       if (publish) state.ranking = {decision_id: body.decision_id, status: 'current', candidate_ids: order,
         items: body.items, decided_at: body.decided_at, depends_on: body.depends_on};
       emit('decision_recorded', decision, 'agent');
-      return ok({decision_id: body.decision_id, ranking_published: publish});
+      return ok({decision_id: body.decision_id, recorded: true, ranking_published: publish});
     }
     if (path === '/actions') {
       if (proposals.has(body.proposal_id)) return proposals.get(body.proposal_id);
@@ -312,7 +312,8 @@ export function createFixture({clock = Date.now} = {}) {
         return response;
       }
       const candidate = {...body, candidate_id: `cnd_${state.candidates.length + 1}`, status: 'pending', task_id: null,
-        hold_reason: body.task_type === 'clear_table' ? 'verification_required' : null, verification: null};
+        hold_reason: body.task_type === 'clear_table' ? 'verification_required'
+          : state.dispatch_hold.hold ? 'dispatch_held' : 'no_eligible_staff', verification: null};
       if (body.assignee_staff_id) {
         const assignment = assign(candidate, body.assignee_staff_id, decision, body.depends_on);
         if (assignment[0] === 200) state.candidates.push(candidate);
