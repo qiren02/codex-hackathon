@@ -4,3 +4,5 @@ test-results/
 playwright-report/
 .browsers/
 .scratch/
+
+.env
