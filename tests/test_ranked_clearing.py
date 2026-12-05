@@ -311,6 +311,37 @@ def test_late_repeat_heartbeat_disqualifies_a_ready_frame_from_resolution(servic
     assert service.write(f"/tasks/{task}/resolve", evidence_id=fresh)["status"] == "resolved"
 
 
+@pytest.mark.parametrize("heartbeat_times", [(2, 3), (3, 2)])
+def test_late_heartbeats_disqualify_only_the_later_matching_frame(service, heartbeat_times):
+    service.start(initial_dispatch_hold=False)
+    service.write("/staff/checkins", staff_id="stf_aisha", name="Aisha", role="server", status="in")
+    dirty = service.table("tbl_01", 1, "needs_clearing")
+    candidate = service.propose("tbl_01", dirty, 1)["candidate_id"]
+    service.verify(candidate, "tbl_01", dirty, 1)
+    service.rank([(candidate, "Clear the two-top", dirty)], "dec_assign", ("tbl_01",))
+    task = service.assign(candidate, "dec_assign", service.deps("tbl_01"))["task_id"]
+    service.write(f"/tasks/{task}/report-done", staff_id="stf_aisha", outcome="done")
+
+    service.table("tbl_02", 2, "ready")
+    earlier_table = service.state()["tables"][1]
+    repeated = service.table("tbl_01", 3, "ready")
+
+    heartbeat = {"kind": "heartbeat", "actor": "fixture", "provenance": "simulation",
+                 "segment_id": "seg_1", "playback": "playing", "playback_speed": 1, "frame_hash": "masked-frame"}
+    for video_time in heartbeat_times:
+        service.write("/observations", frame_index=video_time * 30, video_time_s=video_time, **heartbeat)
+
+    rejection = service.write(f"/tasks/{task}/resolve", evidence_id=repeated, expected=422)
+    assert rejection["reasons"] == ["evidence_not_current"]
+    state = service.state()
+    assert state["tasks"][0]["status"] == "reported_done"
+    assert (state["tables"][0]["readiness"], state["tables"][0]["stale"]) == ("unknown", True)
+    assert state["tables"][1] == earlier_table
+
+    fresh = service.table("tbl_01", 4, "ready")
+    assert service.write(f"/tasks/{task}/resolve", evidence_id=fresh)["status"] == "resolved"
+
+
 def test_verifier_cannot_rebind_a_preexisting_ready_frame_to_needs_clearing(service):
     service.start()
     old_ready = service.table("tbl_01", 1, "ready")

@@ -200,6 +200,39 @@ def test_feed_uses_wall_time_for_pause_freeze_worker_timeout_and_end(client, wal
     ]
 
 
+def test_late_repeat_correction_restores_last_distinct_feed_timestamp(client, wall_clock):
+    session = start(client)
+    fixture_heartbeat(client, session, "cmd_first", 10, 1)
+    first = client.get("/state").json()["feed"]
+    wall_clock.advance(2)
+    fixture_heartbeat(client, session, "cmd_second", 20, 2, frame_hash="masked-frame")
+    wall_clock.advance(2)
+    fixture_heartbeat(client, session, "cmd_first_hash", 10, 1, frame_hash="masked-frame")
+
+    state = client.get("/state").json()
+    assert state["video_time_s"] == 2
+    assert state["feed"]["last_new_frame_video_s"] == 1
+    assert state["feed"]["last_new_frame_at"] == first["last_new_frame_at"]
+    assert state["feed"]["status"] == "playing"
+
+    wall_clock.advance(1)
+    assert client.get("/state").json()["feed"]["status"] == "frozen"
+
+
+def test_known_repeat_can_link_a_later_frame_through_another_hash(client):
+    session = start(client)
+    fixture_heartbeat(client, session, "cmd_first", 10, 1, frame_hash="masked-frame")
+    fixture_heartbeat(client, session, "cmd_repeat", 20, 2, frame_hash="masked-frame")
+    fixture_table(client, session, "cmd_ready", "tbl_02", 3, frame_index=30)
+    fixture_heartbeat(client, session, "cmd_latest_sha", 30, 3, frame_sha256="shared-full-frame")
+
+    fixture_heartbeat(client, session, "cmd_repeat_sha", 20, 2, frame_sha256="shared-full-frame")
+
+    state = client.get("/state").json()
+    assert (state["tables"][1]["readiness"], state["tables"][1]["stale"]) == ("unknown", True)
+    assert state["feed"]["last_new_frame_video_s"] == 1
+
+
 @pytest.mark.parametrize("include_index", [True, False])
 @pytest.mark.parametrize("table_reading_first", [False, True])
 def test_repeated_heartbeat_frame_cannot_restore_a_table_without_evidence(client, include_index, table_reading_first):

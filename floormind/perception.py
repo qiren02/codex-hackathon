@@ -144,51 +144,92 @@ def after_invalidation(frame, invalidation):
     )
 
 
-def invalidate_repeated_readings(tx, frame):
+def invalidate_repeated_readings(tx, index, video_time):
     for table in tx.state["tables"]:
         reading = tx.runtime["table_frames"].get(table["table_id"])
-        if not reading or reading["video_time_s"] != frame["video_time_s"] or reading["frame_index"] not in (
-            None, frame["frame_index"],
-        ):
+        if not reading or reading["video_time_s"] != video_time or reading["frame_index"] not in (None, index):
             continue
-        if table["last_reliable_video_s"] == frame["video_time_s"]:
+        if table["last_reliable_video_s"] == video_time:
             table["last_reliable_video_s"] = None
         if not table["stale"]:
-            unknown_table(tx, table, "view_blocked", video_time=frame["video_time_s"])
+            unknown_table(tx, table, "view_blocked", video_time=video_time)
+
+
+def mark_repeated_frame(tx, index, video_time):
+    if index is not None and not tx.known_repeat(index, video_time):
+        tx.runtime.setdefault("repeated_feed_frames", {})[str(index)] = video_time
+        invalidate_repeated_readings(tx, index, video_time)
+
+
+def index_frame_hashes(tx, frame):
+    index, video_time = frame["frame_index"], frame["video_time_s"]
+    identity = [index, video_time]
+    seen = tx.runtime["seen_feed_hashes"]
+    repeated = frame.get("repeated_frame", False)
+    # Each hash channel identifies its earliest source frame, even when hashes
+    # arrive after newer frames or add information to a known repeat.
+    for field in FRAME_HASH_FIELDS:
+        if not frame.get(field):
+            continue
+        key = f"{field}:{frame[field]}"
+        earliest = seen.get(key)
+        if earliest is None:
+            seen[key] = identity
+        elif earliest != identity:
+            earliest_index, earliest_time = earliest
+            if (video_time, index) < (earliest_time, earliest_index):
+                seen[key] = identity
+                mark_repeated_frame(tx, earliest_index, earliest_time)
+            else:
+                repeated = True
+    if repeated:
+        mark_repeated_frame(tx, index, video_time)
+    return repeated or tx.known_repeat(index, video_time)
+
+
+def feed_advances(tx):
+    if "feed_advances" not in tx.runtime:
+        # An existing session may only have the latest advance recorded.
+        frame = tx.runtime["feed_frame"]
+        at = tx.runtime["last_frame_change_at"]
+        tx.runtime["feed_advances"] = [[frame["frame_index"], frame["video_time_s"], at]] if frame and at else []
+    return tx.runtime["feed_advances"]
+
+
+def update_last_new_frame(tx, advances):
+    _, video_time, at = advances[-1] if advances else (None, None, None)
+    tx.state["feed"].update(last_new_frame_video_s=video_time, last_new_frame_at=at)
+    tx.runtime["last_frame_change_at"] = at
 
 
 def register_feed_frame(tx, frame, *, advance=True):
     previous = tx.runtime["feed_frame"]
     index, video_time = frame["frame_index"], frame["video_time_s"]
-    identity = [index, video_time]
-    hashes = {f"{key}:{frame[key]}" for key in FRAME_HASH_FIELDS if frame.get(key)}
-    seen = tx.runtime.setdefault("seen_feed_hashes", {})
-    if tx.known_repeat(index, video_time):
-        return "repeated"
-    if frame.get("repeated_frame") or any(key in seen and seen[key] != identity for key in hashes):
-        # Keep rejected identities available for subsequent observations without crops.
-        if index is not None:
-            tx.runtime.setdefault("repeated_feed_frames", {})[str(index)] = video_time
-            invalidate_repeated_readings(tx, frame)
+    advances = feed_advances(tx)
+    repeated = index_frame_hashes(tx, frame)
+    advance_count = len(advances)
+    while advances and tx.known_repeat(*advances[-1][:2]):
+        advances.pop()
+    if len(advances) != advance_count:
+        # Keep the source cursor monotonic when correcting the last good frame.
+        update_last_new_frame(tx, advances)
+    if repeated:
         return "repeated"
     if not advance:
         return "unchanged"
     if not newer_frame(frame, previous):
         if previous["video_time_s"] == video_time and previous["frame_index"] in (None, index):
             previous["frame_index"] = index
+            if advances and advances[-1][1] == video_time:
+                advances[-1][0] = index
             for field in FRAME_HASH_FIELDS:
                 if field in frame:
                     previous.setdefault(field, frame[field])
-            for key in hashes:
-                seen.setdefault(key, identity)
         return "unchanged"
-    for key in hashes:
-        seen[key] = identity
     tx.runtime["feed_frame"] = frame
-    at = timestamp(tx.now)
-    tx.state["video_time_s"] = max(tx.state["video_time_s"], frame["video_time_s"])
-    tx.state["feed"].update(last_new_frame_video_s=frame["video_time_s"], last_new_frame_at=at)
-    tx.runtime["last_frame_change_at"] = at
+    tx.state["video_time_s"] = max(tx.state["video_time_s"], video_time)
+    advances.append([index, video_time, timestamp(tx.now)])
+    update_last_new_frame(tx, advances)
     return "advanced"
 
 
