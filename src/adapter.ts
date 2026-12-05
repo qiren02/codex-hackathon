@@ -60,6 +60,7 @@ export type Snapshot = {
     occupancy: 'occupied' | 'vacant' | 'unknown'
     occupant_count?: number | null
     readiness: 'ready' | 'needs_clearing' | 'unknown' | null
+    operational_status?: 'clearing_underway' | null
     reason?: string
     monitored: boolean
     stale?: boolean
@@ -95,6 +96,9 @@ export type Snapshot = {
     status: 'available' | 'insufficient_evidence' | 'unavailable'
     window?: { from_video_s: number; to_video_s: number }
     coverage?: unknown
+    source?: string
+    sample_size?: number
+    evidence_ids?: string[]
     constraints?: { kind: string; evidence_ids: string[] }[]
     next_action?: string
   }
@@ -154,6 +158,8 @@ export function projectSnapshot(raw: Snapshot, venue: VenueLayout): FloorSnapsho
       lastReliable: typeof fact?.last_reliable_video_s === 'number' ? fact.last_reliable_video_s : undefined,
       stateAge: fact?.state_since_video_s == null ? undefined : Math.max(0, raw.video_time_s - fact.state_since_video_s),
       provenance: fact?.provenance,
+      observationState: unmonitored ? undefined : fact?.stale ? 'stale' : !fact ? 'missing' : undefined,
+      clearingUnderway: fact?.operational_status === 'clearing_underway',
     }
   })
   const names = new Map(tables.map(table => [table.id, table.name]))

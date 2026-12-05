@@ -253,6 +253,7 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
 
   state = { ...f1, revision: 21, owner_summary: {
     status: 'available', window: { from_video_s: 30, to_video_s: 75 },
+    source: 'fixture_script', sample_size: 1, evidence_ids: ['evd_0000000000000002'],
     coverage: { source_kind: 'fixture_script', usable_cases: 1, unknown_duration_s: 15 },
     constraints: [
       { kind: 'reset_delay', evidence_ids: ['evd_0000000000000002'] },
@@ -262,6 +263,9 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
   } }
   await expect(owner.getByText('Review clearing handoffs before changing the table mix.')).toBeVisible()
   await expect(owner.getByText('Source time 30–75 s')).toBeVisible()
+  await expect(owner.getByText('Summary source: fixture_script')).toBeVisible()
+  await expect(owner.getByText('Sample size: 1')).toBeVisible()
+  await expect(owner.getByText('Summary evidence: evd_0000000000000002')).toBeVisible()
   await owner.getByText('Observation coverage').click()
   await expect(owner.getByText(/"usable_cases": 1,/)).toBeVisible()
   await expect(owner.getByText(/"unknown_duration_s": 15/)).toBeVisible()
@@ -311,6 +315,7 @@ test('T1 committed readiness reaches staff, with report and later evidence separ
   await expect(ack).toBeEnabled()
   const delivery = staff.getByText(/First actionable render:/)
   await expect(delivery).toContainText(taskId)
+  await expect(delivery).toContainText(`Incident ${incidentId} · Server Aisha`)
   const renderedAt = (await delivery.innerText()).match(/\d{4}-\d{2}-\d{2}T[^\s]+Z/)?.[0]
   expect(Date.parse(renderedAt ?? '')).toBeGreaterThanOrEqual(observedStart)
   expect(Date.parse(renderedAt ?? '')).toBeLessThanOrEqual(Date.now())

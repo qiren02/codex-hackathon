@@ -224,7 +224,11 @@ function App() {
                       selected={active} occupantCount={table.occupantCount} />
                     <Html portal={{ current: labelLayer }} center position={[0, 1.35, 0]} style={{ pointerEvents: 'none' }}>
                       <div className={`table-label ${active ? 'selected' : ''} ${table.occupancy === 'Unmonitored' ? 'unmonitored' : ''}`}>
-                        <strong>{table.name} · {table.seats} seats</strong><span>{table.occupancy} · {table.readiness}</span>{openGuestLocations.has(table.id) && <span>Guest assistance requested</span>}
+                        <strong>{table.name} · {table.seats} seats</strong>
+                        <span>{table.occupancy} · {table.readiness}</span>
+                        {table.observationState && <span>{table.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</span>}
+                        {table.clearingUnderway && <span>Assigned task · Clearing underway</span>}
+                        {openGuestLocations.has(table.id) && <span>Guest assistance requested</span>}
                       </div>
                     </Html>
                   </group>
@@ -233,6 +237,8 @@ function App() {
                 aria-pressed={view.entityId === table.id}
                 onClick={() => dispatch({ type: 'select', entityId: table.id, workId: null })}
               >{table.name}, {table.seats} seats · {table.readiness}
+                {table.observationState && <span> · {table.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</span>}
+                {table.clearingUnderway && <span> · Assigned task: Clearing underway</span>}
                 {view.entityId === table.id && <strong className="selected-marker">Selected</strong>}
               </button>)}</div>)}
               <button className="home" onClick={home}>Home</button>
@@ -284,6 +290,8 @@ function App() {
             {(selected || decision) && <section className="details" aria-label="Details">
               <h3>{selected?.name ?? 'Location unavailable'}</h3>
               {selected && <p>{selected.seats} seats · {selected.occupancy} · {selected.readiness}</p>}
+              {selected?.observationState && <p>{selected.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</p>}
+              {selected?.clearingUnderway && <p>Assigned task · Clearing underway</p>}
               {selected?.lastReliable != null && <p>Last reliable observation at {selected.lastReliable.toFixed(1)} s</p>}
               {selected?.stateAge != null && <p>State age {selected.stateAge.toFixed(1)} s</p>}
               {snapshot.raw?.feed && <p>Feed {snapshot.raw.feed.status}</p>}
@@ -329,7 +337,11 @@ function App() {
             )}
             {staff.map(member => <p key={member.id}>{member.name} · {member.committedTaskId ? 'Committed' :
               member.eligibleForNewTask ? 'Eligible for new work' : member.checkedIn ? 'Unavailable for new work' : 'Checked out'}</p>)}
-            {delivery?.sessionId === snapshot.sessionId && <p>First actionable render: {delivery.renderedAt} · {delivery.taskId}</p>}
+            {delivery?.sessionId === snapshot.sessionId && <p>
+              First actionable render: {delivery.renderedAt} · {delivery.taskId}
+              {delivery.incidentId && ` · Incident ${delivery.incidentId}`}
+              {' · Server '}{staff.find(member => member.id === delivery.staffId)?.name ?? delivery.staffId}
+            </p>}
             {staff.filter(member => member.checkedIn && !member.committedTaskId).map(member =>
               <button key={member.id} disabled={operatorLocked || !!connectionError}
                 onClick={() => void runCommand(session => setStaffAvailability(session, member.id, !member.available))}>
@@ -340,6 +352,9 @@ function App() {
             <h2>Owner summary</h2>
             <p>{owner?.status === 'available' ? owner.next_action ?? 'No next action supplied' :
               owner?.status === 'insufficient_evidence' ? 'Insufficient evidence' : 'Summary unavailable'}</p>
+            {owner?.source && <p>Summary source: {owner.source}</p>}
+            {owner?.sample_size != null && <p>Sample size: {owner.sample_size}</p>}
+            {!!owner?.evidence_ids?.length && <p>Summary evidence: {owner.evidence_ids.join(', ')}</p>}
             {owner?.window && <p>Source time {owner.window.from_video_s}–{owner.window.to_video_s} s</p>}
             {owner?.coverage != null && <details><summary>Observation coverage</summary><pre>{JSON.stringify(owner.coverage, null, 2)}</pre></details>}
             {owner?.constraints?.map((constraint, index) => <p key={index}>{constraint.kind.replaceAll('_', ' ')}

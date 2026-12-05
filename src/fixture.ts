@@ -16,6 +16,8 @@ export type Table = {
   lastReliable?: number
   stateAge?: number
   provenance?: string
+  observationState?: 'stale' | 'missing'
+  clearingUnderway?: boolean
   readiness: 'Ready' | 'Needs clearing' | 'Not assessed'
   occupancy: 'Occupied' | 'Vacant' | 'Unknown' | 'Unmonitored'
 }
