@@ -1,18 +1,20 @@
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 
 export const world = JSON.parse(readFileSync(new URL('world.json', import.meta.url)));
 
 export function fixtureInputs(client) {
+  const runId = randomUUID();
   let sessionId;
   let sequence = 0;
   let frame = 0;
   const write = (path, fields) => client.write(path, {
-    session_id: sessionId, command_id: `fixture_${++sequence}`, ...fields,
+    session_id: sessionId, command_id: `fixture_${runId}_${++sequence}`, ...fields,
   });
 
   async function start(label, hold = false) {
     const response = await client.write('/sessions', {
-      command_id: `fixture_${++sequence}`, venue_id: world.venue_id,
+      command_id: `fixture_${runId}_${++sequence}`, venue_id: world.venue_id,
       mode: 'fixture', label, initial_dispatch_hold: hold,
     });
     sessionId = response.session_id;
