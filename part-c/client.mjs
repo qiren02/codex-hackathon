@@ -27,6 +27,23 @@ export class StateClient {
     return this.#request('GET', `/events?${query}`);
   }
 
+  async history(sessionId) {
+    const history = [];
+    let cursor = 0;
+    while (true) {
+      const page = await this.events(sessionId, cursor);
+      const events = Array.isArray(page) ? page : page.events;
+      if (!events.length) return history;
+      const nextCursor = events.at(-1).cursor;
+      if (!Number.isSafeInteger(nextCursor) || nextCursor <= cursor) {
+        throw new Error('State service history cursor did not advance.');
+      }
+      history.push(...events);
+      if (events.length < 100) return history;
+      cursor = nextCursor;
+    }
+  }
+
   evidence(id, { signal } = {}) {
     return this.#request('GET', `/evidence/${encodeURIComponent(id)}`, { signal });
   }
