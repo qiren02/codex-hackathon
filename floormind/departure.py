@@ -4,9 +4,11 @@ from datetime import datetime, timedelta
 
 from .decisions import identifier, timezone_timestamp
 from .evidence import valid_time
-from .perception import FEED_LOSS, check_table_freshness, newer_frame, observation_timings, register_feed_frame
+from .perception import (
+    BLOCKED_VIEW, FEED_LOSS, check_table_freshness, newer_frame, observation_timings, register_feed_frame,
+)
 from .state import Rejected, timestamp
-from .task_lifecycle import BLOCKED_VIEW, bound_evidence, by_id, current_evidence
+from .task_lifecycle import bound_evidence, by_id, current_evidence
 
 CUE_TTL_SECONDS = 20
 

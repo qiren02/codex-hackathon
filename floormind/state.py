@@ -10,6 +10,9 @@ from threading import RLock
 from uuid import uuid4
 
 
+FRAME_HASH_FIELDS = ("frame_hash", "frame_sha256", "pixel_hash")
+
+
 def utc_now():
     return datetime.now(UTC)
 
@@ -74,6 +77,11 @@ class Store:
                     session_id TEXT NOT NULL, segment_id TEXT NOT NULL, frame_index INTEGER NOT NULL,
                     metadata TEXT NOT NULL, image BLOB NOT NULL,
                     PRIMARY KEY (session_id, segment_id, frame_index)
+                );
+                CREATE TABLE IF NOT EXISTS frame_identities (
+                    session_id TEXT NOT NULL, camera_id TEXT NOT NULL, segment_id TEXT NOT NULL,
+                    frame_index INTEGER NOT NULL, metadata TEXT NOT NULL,
+                    PRIMARY KEY (session_id, camera_id, segment_id, frame_index)
                 );
                 CREATE TABLE IF NOT EXISTS evidence (
                     session_id TEXT NOT NULL, evidence_id TEXT NOT NULL,
@@ -251,11 +259,17 @@ class Transaction:
             return None
         metadata = json.loads(row["metadata"])
         metadata["repeated_frame"] = self.repeated_frame(
-            metadata["segment_id"], metadata["frame_index"], metadata["pixel_hash"],
+            metadata["segment_id"], metadata["frame_index"], metadata["video_time_s"], metadata["pixel_hash"],
         )
         return metadata
 
-    def repeated_frame(self, segment_id, index, pixel_hash):
+    def known_repeat(self, index, video_time):
+        repeats = self.runtime.get("repeated_feed_frames", {})
+        return repeats.get(str(index)) == video_time if index is not None else video_time in repeats.values()
+
+    def repeated_frame(self, segment_id, index, video_time, pixel_hash):
+        if segment_id == self.state["segment_id"] and self.known_repeat(index, video_time):
+            return True
         return self.db.execute(
             """
             SELECT 1 FROM frames
@@ -271,6 +285,34 @@ class Transaction:
             "SELECT metadata, image FROM frames WHERE session_id=? AND segment_id=? AND frame_index=?",
             (self.session_id, segment_id, index),
         ).fetchone()
+
+    def remember_frame(self, frame):
+        index = frame["frame_index"]
+        if index is None:
+            return
+        identity = (self.session_id, self.runtime["camera"]["camera_id"], self.state["segment_id"], index)
+        row = self.db.execute(
+            """SELECT metadata FROM frame_identities
+            WHERE session_id=? AND camera_id=? AND segment_id=? AND frame_index=?""",
+            identity,
+        ).fetchone()
+        metadata = {key: frame[key] for key in ("video_time_s", *FRAME_HASH_FIELDS) if key in frame}
+        if row:
+            previous = json.loads(row["metadata"])
+        else:
+            # Older sessions can already have indexed readings without an identity row.
+            recent = (self.runtime["feed_frame"], *self.runtime["table_frames"].values())
+            previous = next((reading for reading in recent if reading and reading["frame_index"] == index), {})
+            repeated_at = self.runtime.get("repeated_feed_frames", {}).get(str(index))
+            if not previous and repeated_at is not None:
+                previous = {"video_time_s": repeated_at}
+        if any(key in previous and previous[key] != value for key, value in metadata.items()):
+            raise Rejected("frame_identity_conflict")
+        merged = {**{key: previous[key] for key in FRAME_HASH_FIELDS if key in previous}, **metadata}
+        if row is None or merged != previous:
+            self.db.execute("INSERT OR REPLACE INTO frame_identities VALUES (?, ?, ?, ?, ?)",
+                            (*identity, json.dumps(merged)))
+        frame.update(merged)
 
     def read_events(self, after, limit):
         self.flush_events()

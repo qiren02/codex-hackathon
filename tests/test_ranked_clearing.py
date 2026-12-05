@@ -277,6 +277,40 @@ def test_clearing_outcome_can_use_still_fresh_ready_evidence_after_same_state_re
     assert result["physical_outcome"]["provenance"] == "simulation"
 
 
+@pytest.mark.parametrize("newer_ready_frame", [False, True])
+def test_late_repeat_heartbeat_disqualifies_a_ready_frame_from_resolution(service, newer_ready_frame):
+    service.start(initial_dispatch_hold=False)
+    service.write("/staff/checkins", staff_id="stf_aisha", name="Aisha", role="server", status="in")
+    dirty = service.table("tbl_01", 1, "needs_clearing")
+    heartbeat = {"kind": "heartbeat", "actor": "fixture", "provenance": "simulation",
+                 "segment_id": "seg_1", "playback": "playing", "playback_speed": 1, "frame_hash": "masked-frame"}
+    service.write("/observations", frame_index=30, video_time_s=1, **heartbeat)
+    candidate = service.propose("tbl_01", dirty, 1)["candidate_id"]
+    service.verify(candidate, "tbl_01", dirty, 1)
+    service.rank([(candidate, "Clear the two-top", dirty)], "dec_assign", ("tbl_01",))
+    task = service.assign(candidate, "dec_assign", service.deps("tbl_01"))["task_id"]
+    service.write(f"/tasks/{task}/report-done", staff_id="stf_aisha", outcome="done")
+    service.table("tbl_02", 2, "ready")
+    unaffected = service.state()["tables"][1]
+
+    repeated = service.table("tbl_01", 3, "ready")
+    if newer_ready_frame:
+        fresh = service.table("tbl_01", 4, "ready")
+    service.write("/observations", frame_index=90, video_time_s=3, **heartbeat)
+
+    rejected = service.write(f"/tasks/{task}/resolve", evidence_id=repeated, expected=422)
+    assert rejected["reasons"] == ["evidence_not_current"]
+    state = service.state()
+    assert state["tasks"][0]["status"] == "reported_done"
+    assert state["tables"][1] == unaffected
+    if newer_ready_frame:
+        assert (state["tables"][0]["readiness"], state["tables"][0]["evidence_id"]) == ("ready", fresh)
+    else:
+        assert (state["tables"][0]["readiness"], state["tables"][0]["stale"]) == ("unknown", True)
+        fresh = service.table("tbl_01", 4, "ready")
+    assert service.write(f"/tasks/{task}/resolve", evidence_id=fresh)["status"] == "resolved"
+
+
 def test_verifier_cannot_rebind_a_preexisting_ready_frame_to_needs_clearing(service):
     service.start()
     old_ready = service.table("tbl_01", 1, "ready")
@@ -342,6 +376,42 @@ def test_refresh_preserves_a_current_verdict_but_never_renews_the_checked_frame(
     waiting = service.state()["candidates"][1]
     assert (waiting["status"], waiting["hold_reason"]) == ("pending", "verification_required")
     assert waiting["verification"]["checked_evidence_ids"] == [second_evidence]
+
+
+@pytest.mark.parametrize("next_time, next_reason", [
+    (15, "dishes_detected"), (20, "dishes_detected"), (15, "tabletop_blocked"),
+])
+def test_crop_free_refresh_preserves_only_still_usable_clearing_proof(service, next_time, next_reason):
+    service.start(initial_dispatch_hold=False)
+    service.write("/staff/checkins", staff_id="stf_aisha", name="Aisha", role="server", status="in")
+    evidence = service.table("tbl_01", 4, "needs_clearing")
+    candidate = service.propose("tbl_01", evidence, 1)["candidate_id"]
+    service.verify(candidate, "tbl_01", evidence, 1)
+    service.rank([(candidate, "Vacant table needs clearing", evidence)], "dec_rank", ("tbl_01",))
+    deps = service.deps("tbl_01")
+    response = service.write(
+        "/observations", actor="fixture", provenance="simulation", kind="table_observation",
+        table_id="tbl_01", video_time_s=next_time, frame_index=next_time * 30, occupancy="vacant",
+        occupant_count=0, readiness="needs_clearing", reason=next_reason, confidence=0.9,
+    )
+    state = service.state()
+    table = state["tables"][0]
+    assert table["last_reliable_video_s"] == next_time
+    if next_reason == "tabletop_blocked":
+        assert (table["readiness"], table["evidence_id"]) == ("unknown", None)
+    else:
+        assert response["result"] == "refreshed"
+        assert table["evidence_id"] == evidence
+        assert table["evidence_crop_url"] == f"/evidence/{evidence}/crop.jpg"
+    events = service.client.get("/events", params={"session_id": service.session_id}).json()["events"]
+    assert not any(event["type"] == "table_evidence_refreshed" for event in events)
+    if next_time == 15 and next_reason == "dishes_detected":
+        assert (state["ranking"]["status"], state["candidates"][0]["hold_reason"]) == ("current", None)
+        assert service.assign(candidate, "dec_rank", deps)["result"] == "assigned"
+        assert service.state()["tasks"][0]["evidence_ids"] == [evidence]
+    else:
+        assert (state["ranking"]["status"], state["candidates"][0]["status"]) == ("stale", "cancelled")
+        assert service.assign(candidate, "dec_rank", deps, expected=422)["reasons"] == ["not_pending"]
 
 
 def test_party_correction_and_ready_alternative_invalidate_but_unrelated_tables_do_not(service):

@@ -85,10 +85,6 @@ def register_evidence(tx, body, root):
     if not valid_time(video_time) or not valid_index(index):
         raise Rejected("invalid_frame")
 
-    feed_frame = tx.runtime["feed_frame"]
-    if feed_frame and feed_frame["frame_index"] == index and feed_frame["video_time_s"] != video_time:
-        raise Rejected("frame_identity_conflict")
-
     meta = {
         "session_id": tx.session_id, "venue_id": tx.state["venue_id"],
         "evidence_id": evidence_id, "table_id": table_id, "camera_id": camera_id,
@@ -112,6 +108,7 @@ def register_evidence(tx, body, root):
         "video_time_s": video_time, "frame_sha256": hashlib.sha256(picture).hexdigest(),
         "pixel_hash": pixel_hash,
     }
+    tx.remember_frame({**frame_meta, "frame_index": index})
     frame = tx.frame(segment_id, index)
     if frame:
         if json.loads(frame["metadata"]) != frame_meta:

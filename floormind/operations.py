@@ -6,9 +6,10 @@ from .decisions import (
     RANKING_CHOICES, contextual_tables, dependencies_match, description, evidence_ids_valid, identifier, record_decision,
     timezone_timestamp,
 )
+from .perception import BLOCKED_VIEW
 from .state import Rejected
 from .task_lifecycle import (
-    BLOCKED_VIEW, OPEN, assignment_staff, by_id, commit_assignment, current_evidence, decision_for,
+    OPEN, assignment_staff, by_id, commit_assignment, current_evidence, decision_for,
     duplicate_work, outcome_evidence, physical_outcome, record_candidate, record_staff_report, release_staff,
     remove_open_task, task_for, unresolved_physical_outcome,
 )

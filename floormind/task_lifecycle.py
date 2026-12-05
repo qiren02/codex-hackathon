@@ -1,12 +1,11 @@
 """Shared candidate, assignment, staff and evidence lifecycle operations."""
 
-from .perception import newer_frame
+from .perception import BLOCKED_VIEW, newer_frame
 from .state import Rejected, timestamp
 from .world import staff_eligible
 
 BUSY = ("assigned", "acknowledged")
 OPEN = (*BUSY, "reported_done")
-BLOCKED_VIEW = ("view_blocked", "tabletop_blocked", "feed_frozen", "feed_ended", "worker_down", "stale")
 
 
 def by_id(tx, collection, key, value):

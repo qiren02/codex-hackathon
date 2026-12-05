@@ -5,11 +5,11 @@ import json
 from datetime import datetime
 
 from .evidence import valid_index, valid_time, validate_source
-from .state import Rejected, timestamp
+from .state import FRAME_HASH_FIELDS, Rejected, timestamp
 
 
 FEED_LOSS = {"frozen": "feed_frozen", "worker_down": "worker_down", "ended": "feed_ended"}
-FRAME_HASH_FIELDS = ("frame_hash", "frame_sha256", "pixel_hash")
+BLOCKED_VIEW = ("view_blocked", "tabletop_blocked", *FEED_LOSS.values(), "stale")
 
 
 def seconds_since(now, at):
@@ -144,21 +144,35 @@ def after_invalidation(frame, invalidation):
     )
 
 
-def register_feed_frame(tx, frame):
+def invalidate_repeated_readings(tx, frame):
+    for table in tx.state["tables"]:
+        reading = tx.runtime["table_frames"].get(table["table_id"])
+        if not reading or reading["video_time_s"] != frame["video_time_s"] or reading["frame_index"] not in (
+            None, frame["frame_index"],
+        ):
+            continue
+        if table["last_reliable_video_s"] == frame["video_time_s"]:
+            table["last_reliable_video_s"] = None
+        if not table["stale"]:
+            unknown_table(tx, table, "view_blocked", video_time=frame["video_time_s"])
+
+
+def register_feed_frame(tx, frame, *, advance=True):
     previous = tx.runtime["feed_frame"]
     index, video_time = frame["frame_index"], frame["video_time_s"]
     identity = [index, video_time]
     hashes = {f"{key}:{frame[key]}" for key in FRAME_HASH_FIELDS if frame.get(key)}
     seen = tx.runtime.setdefault("seen_feed_hashes", {})
-    repeated = tx.runtime.get("repeated_feed_frames", {})
-    known_repeat = str(index) in repeated if index is not None else video_time in repeated.values()
-    if known_repeat:
+    if tx.known_repeat(index, video_time):
         return "repeated"
     if frame.get("repeated_frame") or any(key in seen and seen[key] != identity for key in hashes):
         # Keep rejected identities available for subsequent observations without crops.
         if index is not None:
             tx.runtime.setdefault("repeated_feed_frames", {})[str(index)] = video_time
+            invalidate_repeated_readings(tx, frame)
         return "repeated"
+    if not advance:
+        return "unchanged"
     if not newer_frame(frame, previous):
         if previous["video_time_s"] == video_time and previous["frame_index"] in (None, index):
             previous["frame_index"] = index
@@ -192,7 +206,7 @@ def add_registered_frame_metadata(tx, frame):
     if "frame_sha256" in frame and frame["frame_sha256"] != metadata["frame_sha256"]:
         raise Rejected("frame_identity_conflict")
     frame.update(metadata)
-    frame["repeated_frame"] = tx.repeated_frame(segment_id, index, metadata["pixel_hash"])
+    frame["repeated_frame"] = tx.repeated_frame(segment_id, index, frame["video_time_s"], metadata["pixel_hash"])
 
 
 def heartbeat(tx, body):
@@ -218,6 +232,7 @@ def heartbeat(tx, body):
                 raise Rejected("invalid_frame_hash")
             frame[field] = value
     add_registered_frame_metadata(tx, frame)
+    tx.remember_frame(frame)
 
     at = timestamp(tx.now)
     was_paused = tx.runtime.get("playback") == "paused"
@@ -225,6 +240,7 @@ def heartbeat(tx, body):
     feed.update(worker_heartbeat_at=at, playback_speed=speed)
     tx.runtime["playback"] = playback
     if playback in ("paused", "ended"):
+        register_feed_frame(tx, frame, advance=False)
         set_feed_status(tx, playback)
     else:
         if was_paused or speed_changed:
@@ -249,20 +265,21 @@ def observation_frame(tx, table, body, video_time):
             raise Rejected("evidence_binding_mismatch")
         if any(key in body and body[key] != evidence[key] for key in ("frame_index", "segment_id", "camera_id")):
             raise Rejected("evidence_binding_mismatch")
-        return {
+        frame = {
             key: evidence[key]
             for key in ("video_time_s", "frame_index", "pixel_hash", "frame_sha256", "repeated_frame")
         }
-
-    index = body.get("frame_index")
-    if index is not None and not valid_index(index):
-        raise Rejected("invalid_frame")
-    feed_frame = tx.runtime["feed_frame"]
-    if feed_frame and feed_frame["video_time_s"] == video_time and index in (None, feed_frame["frame_index"]):
-        frame = feed_frame.copy()
     else:
-        frame = {"video_time_s": video_time, "frame_index": index}
-    add_registered_frame_metadata(tx, frame)
+        index = body.get("frame_index")
+        if index is not None and not valid_index(index):
+            raise Rejected("invalid_frame")
+        feed_frame = tx.runtime["feed_frame"]
+        if feed_frame and feed_frame["video_time_s"] == video_time and index in (None, feed_frame["frame_index"]):
+            frame = feed_frame.copy()
+        else:
+            frame = {"video_time_s": video_time, "frame_index": index}
+        add_registered_frame_metadata(tx, frame)
+    tx.remember_frame(frame)
     return frame
 
 
@@ -334,12 +351,18 @@ def table_observation(tx, body):
     if frame_result == "advanced" and feed["status"] == "frozen":
         set_feed_status(tx, "playing")
     record[table_id] = frame
+    facts = {"occupancy": occupancy, "occupant_count": count, "readiness": readiness}
+    crop_id = evidence_id
+    if (crop_id is None and occupancy != "unknown" and reason not in BLOCKED_VIEW
+            and not table["stale"] and table["reason"] not in BLOCKED_VIEW
+            and all(table[key] == value for key, value in facts.items())):
+        crop_id = table["evidence_id"]
     fields = {
-        "occupancy": occupancy, "occupant_count": count, "readiness": readiness,
+        **facts,
         "perception_state": table_state(occupancy, readiness), "reason": reason,
         "confidence": confidence, "provenance": body["provenance"], "stale": False,
-        "evidence_id": evidence_id,
-        "evidence_crop_url": f"/evidence/{evidence_id}/crop.jpg" if evidence_id else None,
+        "evidence_id": crop_id,
+        "evidence_crop_url": f"/evidence/{crop_id}/crop.jpg" if crop_id else None,
     }
     if occupancy != "unknown":
         fields["last_reliable_video_s"] = video_time

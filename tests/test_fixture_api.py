@@ -67,9 +67,9 @@ def test_fixture_session_exposes_the_shared_layout_snapshot_and_first_event(clie
     assert events["events"][0]["session_id"] == session
 
 
-def post(client, session, command_id, route, **body):
+def post(client, session, command_id, route, *, expected=200, **body):
     response = client.post(route, json={"session_id": session, "command_id": command_id, **body})
-    assert response.status_code == 200, response.json()
+    assert response.status_code == expected, response.json()
     return response.json()
 
 
@@ -227,6 +227,45 @@ def test_repeated_heartbeat_frame_cannot_restore_a_table_without_evidence(client
     assert distinct["result"] == "changed"
     recovered = fixture_table(client, session, "cmd_clear_view", "tbl_02", 3)
     assert recovered["result"] == "changed"
+
+
+@pytest.mark.parametrize("initial_kind", ["heartbeat", "table_observation"])
+@pytest.mark.parametrize("advance_feed", [False, True])
+def test_frame_index_cannot_be_reused_with_a_different_source_time(client, tmp_path, initial_kind, advance_feed):
+    from floormind.fixtures import render_evidence
+
+    session = start(client)
+    fixture_table(client, session, "cmd_blocked", "tbl_02", 0, frame_index=9, reason="view_blocked")
+    if initial_kind == "heartbeat":
+        fixture_heartbeat(client, session, "cmd_frame", 10, 1)
+    else:
+        fixture_table(client, session, "cmd_frame", "tbl_01", 1, frame_index=10)
+    if advance_feed:
+        fixture_heartbeat(client, session, "cmd_advance", 11, 3)
+
+    attempts = [
+        fixture_heartbeat(client, session, "cmd_conflicting_heartbeat", 10, 2, expected=422),
+        fixture_table(client, session, "cmd_conflicting_fact", "tbl_02", 2, frame_index=10, expected=422),
+    ]
+    fields = {
+        "evidence_id": "evd_0000000000000001", "table_id": "tbl_02", "camera_id": "cam_oshxona_1",
+        "segment_id": "seg_1", "video_time_s": 2, "frame_index": 10, "source_kind": "fixture_script",
+    }
+    venue = client.get("/venue").json()
+    files = render_evidence(tmp_path / "evidence", "test", session, venue, fields)
+    attempts.append(post(client, session, "cmd_conflicting_crop", "/evidence", expected=422,
+                         **fields, files=files, actor="fixture", provenance="simulation"))
+    assert all(response["reasons"] == ["frame_identity_conflict"] for response in attempts)
+    assert client.get("/state").json()["tables"][1]["reason"] == "view_blocked"
+
+    result = fixture_table(client, session, "cmd_matching_reading", "tbl_02", 1, frame_index=10)
+    assert result["result"] == "changed"
+    table = client.get("/state").json()["tables"][1]
+    assert (table["readiness"], table["last_reliable_video_s"]) == ("ready", 1)
+
+    new_session = start(client, "cmd_new_session")
+    fixture_heartbeat(client, new_session, "cmd_new_frame", 10, 2)
+    assert client.get("/state").json()["feed"]["last_new_frame_video_s"] == 2
 
 
 def test_delayed_readings_cannot_restore_a_table_invalidated_when_worker_went_down(client, wall_clock):

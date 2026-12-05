@@ -5,9 +5,10 @@ from datetime import datetime
 from .decisions import dependencies_match, description, evidence_ids_valid
 from .departure import incident_for, maintain_cues, observe_cue, transition_cue
 from .operations import call_policy, cancel_candidate
+from .perception import BLOCKED_VIEW
 from .state import Rejected
 from .task_lifecycle import (
-    BLOCKED_VIEW, assignment_staff, by_id, commit_assignment, current_evidence, decision_for, duplicate_work,
+    assignment_staff, by_id, commit_assignment, current_evidence, decision_for, duplicate_work,
     outcome_evidence, physical_outcome, record_candidate, record_staff_report, remove_open_task,
     unresolved_physical_outcome,
 )
