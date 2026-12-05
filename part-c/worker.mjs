@@ -1,0 +1,276 @@
+import { digest, logicalId } from './ids.mjs';
+
+const timedOptions = Object.freeze(['check_readiness', 'wait']);
+
+function wrongSession(error) {
+  return error?.status === 409 && error.body?.error === 'wrong_session';
+}
+
+function errorDetail(error) {
+  return error?.message ?? String(error);
+}
+
+function modelVerdict(response, error, expired) {
+  if (expired) return { status: 'late', reason: 'The cue deadline elapsed before a usable model response.' };
+  if (error?.code === 'invalid_output') {
+    return { status: 'invalid', reason: `Invalid model response: ${errorDetail(error)}` };
+  }
+  if (error?.code === 'timeout' || error?.name === 'TimeoutError') {
+    return { status: 'failed', reason: `Model request timed out: ${errorDetail(error)}` };
+  }
+  if (error?.code === 'model_refused' || response?.refusal) {
+    return { status: 'failed', reason: `Model refused: ${response?.refusal ?? errorDetail(error)}` };
+  }
+  if (error) return { status: 'failed', reason: `Model request failed: ${errorDetail(error)}` };
+  if (!timedOptions.includes(response?.choice) || typeof response?.reason !== 'string' || !response.reason.trim()) {
+    return { status: 'invalid', reason: 'Invalid model response. Expected a listed choice and a reason.' };
+  }
+  return { status: 'ok', choice: response.choice, reason: response.reason.trim() };
+}
+
+function raceAbort(operation, signal) {
+  signal.throwIfAborted();
+  let abort;
+  const aborted = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  return Promise.race([Promise.resolve().then(operation), aborted])
+    .finally(() => signal.removeEventListener('abort', abort));
+}
+
+export class OperationsWorker {
+  #client;
+  #model;
+  #clock;
+  #onTimedDecision;
+  #onEvent;
+  #session;
+  #polling;
+  #pending = new Set();
+  #errors = [];
+
+  constructor({ client, model, clock = Date.now, onTimedDecision, onEvent }) {
+    this.#client = client;
+    this.#model = model;
+    this.#clock = clock;
+    this.#onTimedDecision = onTimedDecision;
+    this.#onEvent = onEvent;
+  }
+
+  poll() {
+    this.#polling ??= this.#poll().finally(() => { this.#polling = undefined; });
+    return this.#polling;
+  }
+
+  #setSession(id) {
+    if (this.#session?.id === id) return;
+    this.#session?.controller.abort(new DOMException('The session changed.', 'AbortError'));
+    this.#session = id ? { id, cursor: 0, decisions: new Map(), controller: new AbortController() } : undefined;
+  }
+
+  async #poll() {
+    let state = await this.#client.state();
+    this.#setSession(state.session_id);
+    if (!this.#session) return;
+
+    const session = this.#session;
+    let page;
+    try {
+      page = await this.#client.events(session.id, session.cursor);
+    } catch (error) {
+      if (wrongSession(error)) {
+        this.#setSession(error.body.current_session_id);
+        return;
+      }
+      if (session.cursor === 0 || (error.status !== 410 && error.body?.error !== 'cursor_out_of_range')) {
+        throw error;
+      }
+      session.cursor = 0;
+      page = await this.#client.events(session.id, session.cursor);
+    }
+
+    const events = (Array.isArray(page) ? page : page.events)
+      .filter(event => event.session_id === session.id && event.cursor > session.cursor);
+    if (events.some(event => event.type === 'likely_departure' &&
+        !state.incidents.some(incident => incident.incident_id === event.payload.incident_id))) {
+      state = await this.#client.state();
+      this.#setSession(state.session_id);
+      if (this.#session !== session) return;
+    }
+
+    for (const work of session.decisions.values()) {
+      if (work.decision && !work.finished && !work.saving) {
+        this.#track(() => this.#persistTimed(session, work));
+      }
+    }
+
+    for (const event of events) {
+      if (event.cursor <= session.cursor) continue;
+      session.cursor = event.cursor;
+      if (event.type === 'likely_departure') this.#startTimed(session, state, event);
+      if (this.#onEvent) this.#track(() => this.#onEvent({ event, state }));
+    }
+    this.#throwBackgroundError();
+  }
+
+  async idle() {
+    while (this.#pending.size) await Promise.all(this.#pending);
+    this.#throwBackgroundError();
+  }
+
+  #track(operation) {
+    const pending = Promise.resolve().then(operation).catch(error => this.#errors.push(error));
+    this.#pending.add(pending);
+    void pending.then(() => this.#pending.delete(pending));
+  }
+
+  #throwBackgroundError() {
+    if (this.#errors.length) throw this.#errors.shift();
+  }
+
+  #startTimed(session, state, event) {
+    const incident = state.incidents.find(item => item.incident_id === event.payload.incident_id);
+    if (!incident || session.decisions.has(incident.incident_id)) return;
+    const decision = state.decisions.find(item => item.kind === 'timed_check' && item.incident_id === incident.incident_id);
+    const work = { state, event, incident, decision, recorded: Boolean(decision) };
+    session.decisions.set(incident.incident_id, work);
+    if (decision) {
+      this.#track(() => this.#persistTimed(session, work));
+    } else {
+      this.#track(() => this.#decideTimed(session, work));
+    }
+  }
+
+  async #decideTimed(session, work) {
+    const { state, event, incident } = work;
+    const { session_id, mode } = state;
+    const { incident_id, table_id, evidence_id, expires_at } = incident;
+    const table = state.tables.find(item => item.table_id === table_id);
+    const facts = {
+      session_id,
+      mode,
+      cue: {
+        incident_id,
+        table_id,
+        evidence_id,
+        event_id: event.event_id,
+        source_time_s: event.video_time_s,
+        received_at: event.received_at,
+        committed_at: event.committed_at,
+        expires_at,
+        provenance: event.provenance,
+        visibility: event.payload.visibility,
+        confidence: event.payload.confidence,
+        detections: event.payload.detections,
+      },
+      table: {
+        table_id,
+        occupancy: table?.occupancy,
+        readiness: table?.readiness,
+        occupant_count: table?.occupant_count,
+        table_rev: table?.table_rev,
+        provenance: table?.provenance,
+      },
+    };
+    const input = { kind: 'timed_check', options: timedOptions, facts, evidence: null, expiresAt: expires_at };
+    const deadline = Date.parse(expires_at);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([session.controller.signal, controller.signal]);
+    const remainingMs = deadline - this.#clock();
+    let verdict;
+    let response;
+    let error;
+    let startedAt;
+    let respondedAt;
+    let timedOut = false;
+
+    if (!Number.isFinite(deadline) || !table) {
+      verdict = { status: 'invalid', reason: 'The cue is missing its deadline or table facts.' };
+    } else if (remainingMs <= 0 || incident.status === 'expired') {
+      verdict = modelVerdict(null, null, true);
+    } else if (incident.status !== 'open') {
+      verdict = { status: 'failed', reason: `Departure cue is ${incident.status}.` };
+    } else {
+      const timer = setTimeout(() => {
+        controller.abort(new DOMException('The cue deadline elapsed.', 'TimeoutError'));
+      }, remainingMs);
+      try {
+        input.evidence = await raceAbort(() => this.#client.evidence(evidence_id, { signal }), signal);
+        if (input.evidence?.evidence_id !== evidence_id || input.evidence.table_id !== table_id ||
+            (input.evidence.session_id && input.evidence.session_id !== session_id)) {
+          verdict = { status: 'invalid', reason: 'Evidence does not match the departure cue.' };
+        } else if (this.#clock() < deadline) {
+          startedAt = this.#clock();
+          response = await raceAbort(() => this.#model.choose({ ...input, signal }), signal);
+          respondedAt = this.#clock();
+        }
+      } catch (caught) {
+        error = caught;
+        if (startedAt === undefined && error?.name !== 'TimeoutError') {
+          verdict = { status: 'failed', reason: `Cue evidence unavailable: ${errorDetail(error)}` };
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+
+      const expired = this.#clock() >= deadline || controller.signal.aborted;
+      timedOut = startedAt !== undefined &&
+        (expired || error?.code === 'timeout' || error?.name === 'TimeoutError');
+      verdict ??= modelVerdict(response, error, expired);
+    }
+
+    if (session.controller.signal.aborted) return;
+    const finishedAt = this.#clock();
+    const rawResponse = error?.rawResponse ?? response ?? null;
+    work.decision = {
+      session_id,
+      command_id: logicalId('cmd', 'timed_check', session_id, incident_id),
+      decision_id: logicalId('dec', 'timed_check', session_id, incident_id),
+      incident_id,
+      kind: 'timed_check',
+      status: verdict.status,
+      choice: verdict.choice ?? null,
+      reason: verdict.reason,
+      evidence_ids: evidence_id ? [evidence_id] : [],
+      inputs_digest: digest(input),
+      depends_on: { table_rev: table ? { [table_id]: table.table_rev } : {} },
+      decided_at: new Date(finishedAt).toISOString(),
+      model_output: {
+        raw_choice: rawResponse?.choice ?? null,
+        raw_response: rawResponse,
+        ...(error ? { error: errorDetail(error) } : {}),
+        started_at: startedAt === undefined ? null : new Date(startedAt).toISOString(),
+        responded_at: respondedAt === undefined ? null : new Date(respondedAt).toISOString(),
+        ended_at: new Date(finishedAt).toISOString(),
+        elapsed_ms: startedAt === undefined ? null : finishedAt - startedAt,
+        timed_out: timedOut,
+      },
+    };
+    await this.#persistTimed(session, work);
+  }
+
+  async #persistTimed(session, work) {
+    if (session.controller.signal.aborted || work.finished || work.saving) return;
+    const { decision, incident, event, state } = work;
+    work.saving = true;
+    try {
+      if (!work.recorded) {
+        const result = await this.#client.write('/decisions', decision);
+        work.recorded = result.recorded === true;
+      }
+      if (!session.controller.signal.aborted && work.recorded && decision.status === 'ok' &&
+          decision.choice === 'check_readiness' && decision.commit_result == null &&
+          incident.status === 'open' && this.#clock() < Date.parse(incident.expires_at)) {
+        await this.#onTimedDecision?.({ state, event, incident, decision });
+      }
+      work.finished = true;
+    } catch (error) {
+      if (session.controller.signal.aborted || wrongSession(error)) return;
+      if (error.status >= 400 && error.status < 500 && error.status !== 429) work.finished = true;
+      throw error;
+    } finally {
+      work.saving = false;
+    }
+  }
+}
