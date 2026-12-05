@@ -130,13 +130,23 @@ function App() {
   useEffect(() => {
     if (!replaySession) return
     const controller = new AbortController()
-    void readSessionLabel(replaySession, controller.signal).then(label => {
-      if (label && !controller.signal.aborted) setSessionLabel({ session: replaySession, label })
-    }).catch(() => {})
-    return () => controller.abort()
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    const lookup = async () => {
+      try {
+        const label = await readSessionLabel(replaySession, controller.signal)
+        if (label && !controller.signal.aborted) setSessionLabel({ session: replaySession, label })
+      } catch {
+        if (!controller.signal.aborted) retryTimer = setTimeout(() => void lookup(), 1_000)
+      }
+    }
+    void lookup()
+    return () => {
+      controller.abort()
+      clearTimeout(retryTimer)
+    }
   }, [replaySession])
   const sourceLabel = replaySession
-    ? sessionLabel?.session === replaySession ? `Replay session · ${sessionLabel.label}` : 'Replay session'
+    ? sessionLabel?.session === replaySession ? `Replay session · ${sessionLabel.label}` : 'Replay session · provenance unavailable'
     : apiBase && !snapshot.raw ? 'Waiting for shared state' : 'Simulated fixture'
   const staff = snapshot.staff ?? []
   const tasks = snapshot.tasks ?? []

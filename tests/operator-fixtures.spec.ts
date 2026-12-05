@@ -1,5 +1,5 @@
 import { contractExample } from './contract-examples.mjs'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import type { Snapshot, VenueLayout } from '../src/adapter'
 
 test.skip(!process.env.FLOORMIND_TEST_CONTRACT, 'Set FLOORMIND_TEST_CONTRACT=1 to run HTTP fixture tests')
@@ -42,7 +42,8 @@ const f1 = contractExample('**F1 — fixture contextual operations:**') as Fixtu
 const r1 = contractExample('**R1 — real Oshxona replay') as FixtureState
 const evidence = contractExample('Evidence resources for F1') as { evidence_id: string }[]
 
-async function connect(page: Page, state: () => unknown, revisions: Record<string, number> = {}) {
+async function connect(page: Page, state: () => unknown, revisions: Record<string, number> = {},
+  events?: (route: Route) => Promise<void>) {
   const posts: { path: string; body: Record<string, unknown> }[] = []
   await page.route('**/contract-api/**', async route => {
     const request = route.request()
@@ -56,6 +57,7 @@ async function connect(page: Page, state: () => unknown, revisions: Record<strin
     } else if (request.method() === 'GET') {
       if (path === '/state') return route.fulfill({ json: state() })
       if (path === '/venue') return route.fulfill({ json: venue })
+      if (path === '/events' && events) return events(route)
       const record = evidence.find(item => path === `/evidence/${item.evidence_id}`)
       if (record) return route.fulfill({ json: record })
       if (/^\/evidence\/evd_[a-f0-9]+\/crop\.jpg$/.test(path)) {
@@ -446,6 +448,30 @@ test('malformed dispatch and task fields preserve the last accepted floor', asyn
     state = valid
     await expect(refreshError).toHaveCount(0)
   }
+})
+
+test('replay retries a transient event lookup failure while showing unavailable provenance', async ({ page }) => {
+  const current = { ...f1, session_id: r1.session_id, mode: r1.mode, replay_id: r1.replay_id }
+  let state: FixtureState = current
+  let eventLookups = 0
+  let markFirstFailure!: () => void
+  const firstFailure = new Promise<void>(resolve => { markFirstFailure = resolve })
+  await connect(page, () => state, {}, async route => {
+    eventLookups += 1
+    if (eventLookups === 1) {
+      await route.fulfill({ status: 503, json: { error: 'Temporary event lookup failure' } })
+      markFirstFailure()
+      return
+    }
+    await route.fulfill({ json: {
+      session_id: current.session_id,
+      events: [{ type: 'session_started', payload: { label: 'Controlled test: simulated cue' } }],
+    } })
+  })
+  await firstFailure
+  await expect(page.getByText('Replay session · provenance unavailable', { exact: true })).toBeVisible()
+  await expect(page.getByText('Replay session · Controlled test: simulated cue')).toBeVisible()
+  expect(eventLookups).toBe(2)
 })
 
 test('replay displays its session label and hides superseded ranking reasons', async ({ page }) => {
