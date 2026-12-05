@@ -10,11 +10,11 @@ The **Twin** shows the restaurant floor beside the ranked decisions. Select a de
 - **Part B** shows the floor, ranked decisions and staff tasks. It tells the operator when evidence or a result is unavailable.
 - **Part C** uses that state to recommend what to do next and explain why.
 
-In the first demo, two tables need clearing. When a party of four arrives and no suitable table is ready, FloorMind moves the four-seat table to the top of the queue and shows the reason. The demo labels sample playback and simulated state separately.
+In the public prototype, two tables need clearing. When a party of eight arrives, FloorMind moves the only eight-seat table to the top of the queue and shows the reason. The Twin shows four approximate table groups based on the replay. The demo labels sample playback and simulated state separately.
 
 ## Start here
 
-Try the [public FloorMind prototype](https://floormind-shift-demo.nishynair.chatgpt.site). Use **Follow priority**, then **Check in party of four** to see the four-top move to the head of the queue.
+Try the [public FloorMind prototype](https://floormind-shift-demo.nishynair.chatgpt.site). Use **Follow priority**, then **Check in party of eight** to see the eight-seat table move to the head of the queue.
 
 - Read the [shared build contract](docs/build-contract.md) for ownership, integration checks and open decisions.
 - Open the [Part A spec](docs/04-part-a-perception-spec.md), [Part B spec](docs/semantic-twin-spec.md), and [Part C spec](docs/06-part-c-operations-intelligence-spec.md) for the workstream details.

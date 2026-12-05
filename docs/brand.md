@@ -1,29 +1,23 @@
-# Pantas brand: the only source of colours, fonts and layouts for decks
+# FloorMind brand for the hackathon
 
-Edit this file in _kit/brand/, never inside a project, then run
-_kit/sync-projects.sh to push it to every project.
-While any TODO remains, the bd-deck skill will stop and ask instead of guessing.
+Use this palette for the prototype and presentation. These choices use the existing FloorMind prototype as the starting point.
 
-## Master template
-- Put the on-brand master in _kit/brand/ as pantas-master.potx (or .pptx).
-- File present: TODO (change to "yes" once added)
+## Colors
 
-## Colours (hex, no #)
-- Primary: TODO
-- Secondary: TODO
-- Accent: TODO
-- Dark text: TODO
-- Light text / background: TODO
-- Chart series, in order: TODO
+| Role | Hex |
+|---|---|
+| Primary background | `102120` |
+| Secondary surface | `182C29` |
+| Accent and selected table | `EAC580` |
+| Dark text on the accent | `142220` |
+| Light text | `ECF4ED` |
+| Secondary text | `B9CBC4` |
+| Chart series, in order | `EAC580`, `799E91`, `DDDFC7`, `55716C` |
 
-## Fonts
-- Headings: TODO
-- Body: TODO (Arial or Calibri render most reliably)
+Use text or symbols alongside color whenever color indicates a table state or priority.
 
-## Logo
-- File: logo.png in this folder
-- Placement and minimum size: TODO
+## Type and wordmark
 
-## Rules
-- Never introduce a colour or font that is not listed here.
-- Title slide and closing slide follow the master template.
+- Headings and body use Inter with a system sans-serif fallback. Use Arial in deck software when Inter is unavailable.
+- Use the text wordmark **FloorMind** at the top left. Use at least 20 px on the Site and 18 pt in slides.
+- For title and closing slides, use the primary background, light title text and gold accent. The repo has no separate slide master or logo asset.
