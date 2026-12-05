@@ -11,7 +11,7 @@ node --test part-c/*.test.mjs part-c/fixture/*.test.mjs
 node part-c/fixture/rehearsal.mjs
 ```
 
-The rehearsal drives the v0.8 command paths in-process. `fixture/world.json` contains simulated world inputs. `fixture/scoring.mjs` contains the evaluation labels. The fixture verifier uses the `test_harness` origin. Scripted choices exercise the workflow; record actual inference results separately.
+The rehearsal drives the v0.8 command paths in-process. See the [completed fixture run](REHEARSAL.md) for results and open checks. `fixture/world.json` contains simulated world inputs. `fixture/scoring.mjs` contains the evaluation labels. The fixture verifier uses the `test_harness` origin. Scripted choices exercise the workflow; record actual inference results separately.
 
 For the T1 staff surface on a host that permits a localhost listener:
 
