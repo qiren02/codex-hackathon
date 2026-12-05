@@ -366,7 +366,8 @@ export function createFixture({clock = Date.now} = {}) {
         || !body.checked_evidence_ids.every(id => evidenceCurrent(id, table))) return rejected('invalid_verification');
       candidate.verification = {...body, provenance: 'simulation'};
       emit('candidate_verification_recorded', {candidate_id: candidate.candidate_id, ...candidate.verification});
-      return ok();
+      return ok({candidate_id: candidate.candidate_id, verification_id: body.verification_id,
+        verdict: body.verdict, origin: body.origin, provenance: 'simulation'});
     }
     const taskRoute = path.match(/^\/tasks\/([^/]+)\/(ack|report-done|resolve|unresolve)$/);
     if (taskRoute) {
@@ -404,7 +405,7 @@ export function createFixture({clock = Date.now} = {}) {
         if (task.task_type === 'clear_table') task.status = outcome;
         emit(task.task_type === 'readiness_check' ? 'task_outcome_updated' : `task_${outcome}`, task, 'agent');
       }
-      return ok({task_id: task.task_id, status: task.status});
+      return ok({task_id: task.task_id, status: task.status, physical_outcome: task.physical_outcome});
     }
     if (path === '/owner/summary') {
       state.owner_summary = {...body, provenance: 'simulation'};
