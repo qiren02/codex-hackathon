@@ -21,3 +21,32 @@ Try the [public FloorMind prototype](https://floormind-shift-demo.nishynair.chat
 - Find the two sample clips in [assets/replay](assets/replay).
 
 The integration contract is a proposal pending team sign-off.
+
+## Run Part B locally
+
+Use Node.js 24 and Git LFS. If the clips appear as small pointer files, run `git lfs pull` first.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the URL printed by Vite. By default, the app shows a labeled sample. In **Twin**, choose **Follow priority**, then **Check in party of four**. Table 04 should move ahead of Table 02. The public prototype uses a different display sample.
+
+To connect the shared service, set its base URL before starting Vite. Part A must allow the frontend origin if the ports differ.
+
+```sh
+VITE_FLOORMIND_API=http://127.0.0.1:8000 npm run dev
+```
+
+The frontend reads `/state` and `/venue`. Open **Staff tasks** before triggering a timed check if you are measuring delivery. The UI records when the assigned server first has a visible, enabled action. Pair that wall-clock time with the cue using the session, incident and task IDs.
+
+```sh
+npm test
+npx playwright install chromium
+npm run test:browser
+npm run test:contract
+npm run build
+```
+
+The contract browser test supplies documented snapshots through intercepted HTTP routes. It tests the frontend integration path. Live Part A/C behavior and real replay timing require a separate run.
