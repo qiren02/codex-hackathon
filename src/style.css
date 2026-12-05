@@ -49,3 +49,7 @@ label{display:block;margin-top:.75rem}
 .table-label.unmonitored{opacity:.68}
 
 .owner{margin-top:1rem}
+
+.selected-marker{display:inline-block;margin-left:.6rem;color:var(--accent)}
+.decision-evidence figure{margin:.5rem 0 1rem;padding:.5rem;border:1px solid #55716c;border-radius:8px}
+.decision-evidence figcaption{font-size:.9rem;color:var(--muted)}

@@ -1,15 +1,8 @@
-import { readFileSync } from 'node:fs'
+import { contractExample } from './contract-examples.mjs'
 import { expect, test, type Page } from '@playwright/test'
 import type { Snapshot, VenueLayout } from '../src/adapter'
 
 test.skip(!process.env.FLOORMIND_TEST_CONTRACT, 'Set FLOORMIND_TEST_CONTRACT=1 to run HTTP fixture tests')
-
-const contract = readFileSync(new URL('../docs/05-shared-contract-draft.md', import.meta.url), 'utf8')
-function example<T>(heading: string): T {
-  const block = contract.split(heading)[1]?.split('```json\n')[1]?.split('```')[0]
-  if (!block) throw new Error(`No JSON example under ${heading}`)
-  return JSON.parse(block) as T
-}
 
 type Stamps = { demand_rev: number; staff_rev: number; candidate_rev: number }
 type Dependencies = { table_rev: Record<string, number> } & Partial<Stamps>
@@ -44,12 +37,12 @@ type FixtureState = Snapshot & {
   }) | null
 }
 
-const venue = example<VenueLayout>('## 4. Venue layout files')
-const f1 = example<FixtureState>('**F1 — fixture contextual operations:**')
-const r1 = example<FixtureState>('**R1 — real Oshxona replay')
-const evidence = example<{ evidence_id: string }[]>('Evidence resources for F1')
+const venue = contractExample('## 4. Venue layout files') as VenueLayout
+const f1 = contractExample('**F1 — fixture contextual operations:**') as FixtureState
+const r1 = contractExample('**R1 — real Oshxona replay') as FixtureState
+const evidence = contractExample('Evidence resources for F1') as { evidence_id: string }[]
 
-async function connect(page: Page, state: () => FixtureState, revisions: Record<string, number> = {}) {
+async function connect(page: Page, state: () => unknown, revisions: Record<string, number> = {}) {
   const posts: { path: string; body: Record<string, unknown> }[] = []
   await page.route('**/contract-api/**', async route => {
     const request = route.request()
@@ -65,6 +58,11 @@ async function connect(page: Page, state: () => FixtureState, revisions: Record<
       if (path === '/venue') return route.fulfill({ json: venue })
       const record = evidence.find(item => path === `/evidence/${item.evidence_id}`)
       if (record) return route.fulfill({ json: record })
+      if (/^\/evidence\/evd_[a-f0-9]+\/crop\.jpg$/.test(path)) {
+        return route.fulfill({ contentType: 'image/png', body: Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XH0sAAAAASUVORK5CYII=', 'base64',
+        ) })
+      }
     }
     await route.fulfill({ status: 404, json: { error: 'No fixture response for this request' } })
   })
@@ -175,6 +173,11 @@ test('F1b renders the supplied rank when a ready four-top can seat the same wait
   const details = queue.getByRole('region', { name: 'Details' })
   await expect(details.getByText('Decision evidence: evd_0000000000000001')).toBeVisible()
   await expect(details.getByText('Fixture verdict: supported')).toBeVisible()
+  await queue.getByRole('button', { name: /Clear T2/ }).click()
+  await expect(details.getByText(/T3 · Camera cam_oshxona_1 · Source time 75.0 s · fixture_script/)).toBeVisible()
+  const cited = details.getByRole('img', { name: 'Cited crop for T3' })
+  await expect(cited).toHaveAttribute('src', '/contract-api/evidence/evd_0000000000000003/crop.jpg')
+  await expect.poll(() => cited.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
   expect(posts).toEqual([])
 })
 
@@ -250,6 +253,7 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
 
   state = { ...f1, revision: 21, owner_summary: {
     status: 'available', window: { from_video_s: 30, to_video_s: 75 },
+    source: 'fixture_script', sample_size: 1, evidence_ids: ['evd_0000000000000002'],
     coverage: { source_kind: 'fixture_script', usable_cases: 1, unknown_duration_s: 15 },
     constraints: [
       { kind: 'reset_delay', evidence_ids: ['evd_0000000000000002'] },
@@ -259,6 +263,9 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
   } }
   await expect(owner.getByText('Review clearing handoffs before changing the table mix.')).toBeVisible()
   await expect(owner.getByText('Source time 30–75 s')).toBeVisible()
+  await expect(owner.getByText('Summary source: fixture_script')).toBeVisible()
+  await expect(owner.getByText('Sample size: 1')).toBeVisible()
+  await expect(owner.getByText('Summary evidence: evd_0000000000000002')).toBeVisible()
   await owner.getByText('Observation coverage').click()
   await expect(owner.getByText(/"usable_cases": 1,/)).toBeVisible()
   await expect(owner.getByText(/"unknown_duration_s": 15/)).toBeVisible()
@@ -272,6 +279,23 @@ test('owner summary renders supplied window, limits, and constraint evidence', a
   await expect(owner.getByText('Insufficient evidence')).toBeVisible()
   await expect(owner.getByText('Source time 0–30 s')).toBeVisible()
   await expect(owner.getByText(/Review clearing handoffs|reset delay|table mix mismatch/)).toHaveCount(0)
+
+  state = { ...state, revision: 23, owner_summary: {
+    ...state.owner_summary!, status: 'available',
+    next_action: { invalid: 'object' } as unknown as string,
+  } }
+  await expect(page.getByText('Shared state refresh failed.', { exact: false })).toBeVisible()
+  await expect(owner.getByText('Insufficient evidence')).toBeVisible()
+  state = { ...state, owner_summary: { status: 'available', next_action: 'Review confirmed coverage.' } }
+  await expect(owner.getByText('Review confirmed coverage.')).toBeVisible()
+  await expect(page.getByText('Shared state refresh failed.', { exact: false })).toHaveCount(0)
+  state = { ...state, revision: 24, owner_summary: {
+    ...state.owner_summary!, evidence_ids: 'not an array' as unknown as string[],
+  } }
+  await expect(page.getByText('Shared state refresh failed.', { exact: false })).toBeVisible()
+  await expect(owner.getByText('Review confirmed coverage.')).toBeVisible()
+  state = { ...state, owner_summary: { status: 'available', next_action: 'Coverage recovered.', evidence_ids: [] } }
+  await expect(owner.getByText('Coverage recovered.')).toBeVisible()
   expect(posts).toEqual([])
 })
 
@@ -308,6 +332,7 @@ test('T1 committed readiness reaches staff, with report and later evidence separ
   await expect(ack).toBeEnabled()
   const delivery = staff.getByText(/First actionable render:/)
   await expect(delivery).toContainText(taskId)
+  await expect(delivery).toContainText(`Incident ${incidentId} · Server Aisha`)
   const renderedAt = (await delivery.innerText()).match(/\d{4}-\d{2}-\d{2}T[^\s]+Z/)?.[0]
   expect(Date.parse(renderedAt ?? '')).toBeGreaterThanOrEqual(observedStart)
   expect(Date.parse(renderedAt ?? '')).toBeLessThanOrEqual(Date.now())
@@ -352,6 +377,7 @@ test('table selection lists ranked, held, and committed work without choosing a 
   const held = { ...onT2, candidate_id: 'cnd_04', task_type: 'readiness_check', hold_reason: 'Waiting for fresh evidence' }
   let state: FixtureState = {
     ...f1,
+    guest_requests: [{ table_id: 'tbl_02', status: 'open' }],
     candidates: [...f1.candidates, onT2, held],
     ranking: { ...f1.ranking!, candidate_ids: [...f1.ranking!.candidate_ids, onT2.candidate_id],
       items: [...f1.ranking!.items, { candidate_id: onT2.candidate_id, reason: onT2.reason, rank: 2, evidence_ids: [] }] },
@@ -359,14 +385,65 @@ test('table selection lists ranked, held, and committed work without choosing a 
   await connect(page, () => state)
   await page.getByRole('region', { name: 'Restaurant floor' }).getByRole('button', { name: /T2, 4 seats/ }).click()
   const details = page.getByRole('region', { name: 'Details' })
+  await expect(page.getByRole('region', { name: 'Restaurant floor' })
+    .getByRole('button', { name: /T2.*Guest assistance requested/ })).toBeVisible()
   await expect(details.getByRole('button', { name: /Assist guests at T2/ })).toBeVisible()
   await expect(details.getByRole('button', { name: /Waiting for fresh evidence/ })).toBeVisible()
   await details.getByRole('button', { name: 'clear table · acknowledged' }).click()
   await expect(details.getByText('clear table · acknowledged', { exact: true })).toBeVisible()
+  await expect(details.getByText('Assigned to Aisha', { exact: true })).toBeVisible()
+  await expect(details.getByText(`Task evidence: ${f1.tasks[0].evidence_ids.join(', ')}`)).toBeVisible()
+  await expect(details.getByRole('img', { name: /Cited crop for/ }).first()).toBeVisible()
 
   state = { ...state, revision: state.revision + 1, tasks: state.tasks.map(task => ({
     ...task, status: 'resolved', physical_outcome: { status: 'resolved', provenance: 'simulation' },
   })) }
   await expect(details.getByText('clear table · resolved', { exact: true })).toBeVisible()
   await expect(details.getByText('Physical outcome: resolved · simulated')).toBeVisible()
+
+  state = r1
+  const floor = page.getByRole('region', { name: 'Restaurant floor' })
+  await expect(floor.getByRole('button', { name: /T2, 4 seats · Occupied/ })).toBeVisible()
+  await expect(floor.getByRole('button', { name: /Unmonitored/ })).toHaveCount(3)
+})
+
+test('an incomplete newer snapshot preserves the accepted view until a full refresh', async ({ page }) => {
+  let state: unknown = f1
+  await connect(page, () => state)
+  const queue = page.getByRole('region', { name: 'Ranked work' })
+  await expect(queue.getByRole('listitem').first()).toContainText('Only pending work')
+  const incomplete = { ...f1, staff: undefined, revision: f1.revision + 1, ranking: null }
+  state = incomplete
+  await expect(page.getByText('Shared state refresh failed.', { exact: false })).toBeVisible()
+  await expect(queue.getByRole('listitem').first()).toContainText('Only pending work')
+  await expect(queue.getByText('Showing the last accepted ranking.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Follow priority' })).toBeDisabled()
+  state = { ...incomplete, staff: f1.staff, agent: { status: 'unavailable', detail: 'Model connection lost' } }
+  await expect(queue.getByText('Queue unavailable')).toBeVisible()
+  await expect(queue.getByText('Agent status · unavailable · Model connection lost')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Follow priority' })).toBeEnabled()
+  await expect(page.getByText('Shared state refresh failed.', { exact: false })).toHaveCount(0)
+})
+
+test('malformed dispatch and task fields preserve the last accepted floor', async ({ page }) => {
+  let state: unknown = f1
+  await connect(page, () => state)
+  const floor = page.getByRole('region', { name: 'Restaurant floor' })
+  const refreshError = page.getByText('Shared state refresh failed.', { exact: false })
+  await page.getByRole('button', { name: 'Staff tasks' }).click()
+  await expect(page.getByText('Assigned to Aisha')).toBeVisible()
+
+  const invalidRows = [
+    { dispatch_hold: { hold: true, reason: { invalid: true } } },
+    { tasks: f1.tasks.map(task => ({ ...task, task_type: 'unsupported' })) },
+  ]
+  for (const [index, fields] of invalidRows.entries()) {
+    const valid = { ...f1, revision: f1.revision + index + 1 }
+    state = { ...valid, ...fields }
+    await expect(refreshError).toBeVisible()
+    await expect(floor).toBeVisible()
+    await expect(page.getByText('Assigned to Aisha')).toBeVisible()
+    state = valid
+    await expect(refreshError).toHaveCount(0)
+  }
 })

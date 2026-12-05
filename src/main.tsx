@@ -3,12 +3,14 @@ import type { ComponentRef } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { Html, OrbitControls } from '@react-three/drei'
 import { fixtureSnapshot } from './fixture'
-import { apiBase, projectSnapshot, readShared, sendSharedCommand } from './adapter'
-import type { CommandResult, Evidence, Snapshot, VenueLayout } from './adapter'
+import { apiBase, checkInParty, newCommandId, projectSnapshot, readEvidence, readShared, readSnapshot,
+  releaseDispatch, sendStaffAction, setStaffAvailability } from './adapter'
+import type { CommandResult, Evidence, VenueLayout } from './adapter'
 import { initialView, updateView } from './state'
 import { FloorSurface, TableFurniture } from './Furniture'
 import { StaffPanel } from './StaffPanel'
-import type { StaffActionableEvent, StaffCommand, StaffMember, StaffTask } from './StaffPanel'
+import { DecisionEvidence } from './DecisionEvidence'
+import type { StaffActionableEvent, StaffCommand } from './StaffPanel'
 import './style.css'
 
 const footage = [
@@ -17,6 +19,18 @@ const footage = [
 ]
 const supportsWebGL = !!document.createElement('canvas').getContext('webgl2')
 const tabs = ['Twin', 'Live Feed', 'Raw Data'] as const
+
+type OperatorAttempt = {
+  session: string
+  id: string
+  action: string
+  label: string
+  startedRevision: number
+  submit: (session: string, commandId: string) => Promise<CommandResult>
+  retryAfterPoll?: number
+  needsRefresh?: boolean
+  result: CommandResult | { status: 'pending' }
+}
 
 function FloorCamera({ version, target }: { version: number; target: [number, number, number] }) {
   const controls = useRef<ComponentRef<typeof OrbitControls>>(null)
@@ -54,11 +68,9 @@ function App() {
   const [answer, setAnswer] = useState('')
   const [connectionError, setConnectionError] = useState('')
   const [refreshVersion, setRefreshVersion] = useState(0)
-  const [command, setCommand] = useState<{
-    session: string; startedRevision: number; needsRefresh?: boolean
-    result: CommandResult | { status: 'pending' }
-  } | null>(null)
-  const inFlight = useRef<string | null>(null)
+  const [commands, setCommands] = useState<Record<string, OperatorAttempt>>({})
+  const inFlight = useRef(new Set<string>())
+  const pollSequence = useRef(0)
   const [evidence, setEvidence] = useState<{ session: string; record: Evidence } | null>(null)
 
   useEffect(() => {
@@ -67,11 +79,13 @@ function App() {
     let timer: ReturnType<typeof setTimeout>
     let venue: VenueLayout | undefined
     let sessionId: string | undefined
+    let acceptedRevision = -1
     const retired = new Set<string>()
     const poll = async () => {
+      const sequence = ++pollSequence.current
       try {
-        const raw = await readShared<Snapshot>('/state', controller.signal)
-        if (retired.has(raw.session_id)) return
+        const raw = await readSnapshot(controller.signal)
+        if (retired.has(raw.session_id) || (sessionId === raw.session_id && raw.revision < acceptedRevision)) return
         if (!venue || venue.venue_id !== raw.venue_id || sessionId !== raw.session_id) {
           venue = await readShared<VenueLayout>('/venue', controller.signal)
           if (venue.venue_id !== raw.venue_id) throw new Error('The venue changed while state was loading.')
@@ -84,12 +98,18 @@ function App() {
           dispatch({ type: 'reset', snapshot })
           resetCamera(version => version + 1)
           setAnswer('')
-          setCommand(null)
+          setCommands({})
         } else {
           dispatch({ type: 'snapshot', snapshot })
         }
-        setCommand(previous => previous?.session === raw.session_id && previous.needsRefresh
-          ? { ...previous, needsRefresh: false } : previous)
+        acceptedRevision = raw.revision
+        setCommands(previous => {
+          const refreshed = Object.values(previous).filter(attempt => attempt.session === raw.session_id &&
+            attempt.needsRefresh && sequence > (attempt.retryAfterPoll ?? 0))
+          if (!refreshed.length) return previous
+          return { ...previous, ...Object.fromEntries(refreshed.map(attempt =>
+            [attempt.action, { ...attempt, needsRefresh: false }])) }
+        })
         setRefreshVersion(version => version + 1)
         setConnectionError('')
       } catch {
@@ -107,49 +127,51 @@ function App() {
   const entrance = snapshot.venue?.entrance
   const sourceLabel = snapshot.raw?.mode === 'replay' ? 'CCTV replay'
     : apiBase && !snapshot.raw ? 'Waiting for shared state' : 'Simulated fixture'
-  const staff: StaffMember[] = snapshot.raw?.staff.map(member => ({
-    id: member.staff_id, name: member.name, role: member.role, checkedIn: member.checked_in,
-    available: member.available, committedTaskId: member.committed_task_id, eligibleForNewTask: member.eligible_for_new_task,
-  })) ?? []
-  const tasks: StaffTask[] = snapshot.raw?.tasks.map(task => ({
-    id: task.task_id, incidentId: task.incident_id, tableId: task.table_id,
-    tableLabel: tables.find(table => table.id === task.table_id)?.name ?? task.table_id,
-    assigneeStaffId: task.assignee_staff_id, type: task.task_type, status: task.status,
-    reason: task.reason, reportedOutcome: task.reported?.outcome, physicalOutcome: task.physical_outcome,
-  })) ?? []
+  const staff = snapshot.staff ?? []
+  const tasks = snapshot.tasks ?? []
+  const tableNames = new Map(tables.map(table => [table.id, table.name]))
   const owner = snapshot.raw?.owner_summary
+  const agent = snapshot.raw?.agent
+  const queueUnavailable = snapshot.ranking === null || snapshot.rankingStatus === 'unavailable'
   const openGuestLocations = new Set(snapshot.raw?.guest_requests?.filter(request => request.status === 'open').map(request => request.table_id))
-  async function sendStaffCommand(action: StaffCommand) {
-    if (action.sessionId !== snapshot.sessionId) return { status: 'rejected' as const, reason: 'The session changed.' }
-    return sendSharedCommand(`/tasks/${encodeURIComponent(action.taskId)}/${action.type}`, action.sessionId,
-      action.type === 'ack' ? { staff_id: action.staffId } : { staff_id: action.staffId, outcome: action.outcome, note: action.note })
+  const sendStaffCommand = (action: StaffCommand) => sendStaffAction(action, snapshot.sessionId)
+  function isOperatorLocked(action: string) {
+    const attempt = commands[action]
+    if (!attempt || attempt.session !== snapshot.sessionId) return false
+    const { result } = attempt
+    return result.status === 'pending' || result.status === 'unconfirmed'
+      || (result.status === 'accepted' && snapshot.revision < (result.revision ?? attempt.startedRevision + 1))
   }
-  const currentCommand = command?.session === snapshot.sessionId ? command : null
-  const commandStatus = currentCommand?.result
-  const operatorLocked = commandStatus?.status === 'pending'
-    || (commandStatus?.status === 'accepted' && snapshot.revision < Math.max(
-      commandStatus.revision ?? 0, (currentCommand?.startedRevision ?? 0) + 1,
-    ))
-    || (commandStatus?.status === 'unconfirmed' && currentCommand?.needsRefresh === true)
-  async function runCommand(path: string, body: Record<string, unknown>) {
-    const session = snapshot.sessionId
-    if (!snapshot.raw || operatorLocked || inFlight.current === session) return
-    inFlight.current = session
-    setCommand({ session, startedRevision: snapshot.revision, result: { status: 'pending' } })
-    const result = await sendSharedCommand(path, session, body)
-    if (inFlight.current === session) inFlight.current = null
-    setCommand(previous => previous?.session === session ? { ...previous, result, needsRefresh: result.status === 'unconfirmed' } : previous)
+  async function submitCommand(attempt: OperatorAttempt) {
+    const { session, id, action } = attempt
+    const key = `${session}:${action}`
+    if (session !== snapshot.sessionId || inFlight.current.has(key)) return
+    inFlight.current.add(key)
+    setCommands(previous => ({ ...previous, [action]: { ...attempt, result: { status: 'pending' }, needsRefresh: false } }))
+    const result = await attempt.submit(session, id)
+    inFlight.current.delete(key)
+    const retryAfterPoll = result.status === 'unconfirmed' ? pollSequence.current : undefined
+    setCommands(previous => previous[action]?.id === id
+      ? { ...previous, [action]: { ...attempt, result, retryAfterPoll, needsRefresh: retryAfterPoll != null } } : previous)
+  }
+  function runCommand(action: string, label: string, submit: OperatorAttempt['submit']) {
+    if (!snapshot.raw || connectionError || isOperatorLocked(action)) return
+    void submitCommand({
+      action, label, session: snapshot.sessionId, id: newCommandId(), startedRevision: snapshot.revision,
+      submit, result: { status: 'pending' },
+    })
   }
   const selected = tables.find(table => table.id === view.entityId)
   const decision = snapshot.ranking?.find(work => work.id === view.workId) ?? snapshot.unranked?.find(work => work.id === view.workId)
   const selectedTask = tasks.find(task => task.id === view.taskId)
+  const citedEvidence = selectedTask?.evidenceIds ?? decision?.evidenceIds ?? []
   const evidenceId = selected?.evidenceId
   const tableId = selected?.id
   const evidenceSession = snapshot.sessionId
   useEffect(() => {
     if (!evidenceId) return
     const controller = new AbortController()
-    void readShared<Evidence>(`/evidence/${encodeURIComponent(evidenceId)}`, controller.signal)
+    void readEvidence(evidenceId, controller.signal)
       .then(record => {
         if (!controller.signal.aborted && record.evidence_id === evidenceId && record.table_id === tableId) {
           setEvidence({ session: evidenceSession, record })
@@ -160,6 +182,11 @@ function App() {
   }, [evidenceId, tableId, evidenceSession])
   const selectedEvidence = evidence?.session === evidenceSession && evidence.record.evidence_id === evidenceId
     && evidence.record.table_id === tableId ? evidence.record : null
+  const unmappedFollow = view.mode === 'follow' && view.workId !== null && view.cameraEntityId === null
+  const needsOverview = view.mode === 'overview' || unmappedFollow
+  useEffect(() => {
+    if (needsOverview) resetCamera(version => version + 1)
+  }, [needsOverview])
   const cameraTable = tables.find(table => table.id === view.cameraEntityId)
   const target: [number, number, number] = cameraTable ? [cameraTable.x, 0, cameraTable.z] : [0, 0, 0]
   const home = () => { dispatch({ type: 'overview' }); resetCamera(version => version + 1) }
@@ -189,19 +216,29 @@ function App() {
         <header className="heading"><div><h1>Shift floor</h1><p>{sourceLabel}</p>{connectionError && <p role="status">{connectionError}</p>}</div>
           <div className="actions">
             <button aria-pressed={staffVisible} onClick={() => setStaffVisible(visible => !visible)}>Staff tasks</button>
-            <button onClick={() => dispatch({ type: 'follow' })} aria-pressed={view.mode === 'follow'}>Follow priority</button>
-            <button className="primary" disabled={!!snapshot.waitingPartySize || !!(apiBase && !snapshot.raw) || operatorLocked || !!connectionError} onClick={() => {
-              if (apiBase) void runCommand('/host/parties', { size: 4, status: 'waiting', source: 'host' })
+            <button onClick={() => dispatch({ type: 'follow' })} disabled={!!connectionError} aria-pressed={view.mode === 'follow'}>Follow priority</button>
+            <button className="primary" disabled={!!snapshot.waitingPartySize || !!(apiBase && !snapshot.raw) || isOperatorLocked('check-in') || !!connectionError} onClick={() => {
+              if (apiBase) runCommand('check-in', 'Party check-in', (session, commandId) => checkInParty(session, commandId, 4))
               else dispatch({ type: 'snapshot', snapshot: fixtureSnapshot(snapshot.sessionId, true) })
               setAnswer('')
             }}>Check in party of four</button>
-            {apiBase ? <button disabled={!snapshot.raw || !snapshot.dispatchHeld || operatorLocked || !!connectionError}
-              onClick={() => void runCommand('/dispatch/hold', { hold: false, reason: 'Operator released dispatch' })}>Release dispatch</button>
+            {apiBase ? <button disabled={!snapshot.raw || !snapshot.dispatchHeld || isOperatorLocked('dispatch') || !!connectionError}
+              onClick={() => runCommand('dispatch', 'Dispatch release', releaseDispatch)}>Release dispatch</button>
               : <button onClick={() => {
                 dispatch({ type: 'reset', snapshot: fixtureSnapshot(crypto.randomUUID(), false) })
                 setAnswer(''); resetCamera(version => version + 1)
               }}>Reset fixture</button>}
-            {commandStatus && <p role="status">{commandStatus.status}{'reason' in commandStatus ? `: ${commandStatus.reason}` : ''}</p>}
+            {Object.values(commands).filter(attempt => attempt.session === snapshot.sessionId).map(attempt =>
+              <div key={attempt.action}>
+                <p role="status">{attempt.label} · {attempt.result.status}
+                  {'reason' in attempt.result ? ` · ${attempt.result.reason}` : ''}</p>
+                {(attempt.result.status === 'unconfirmed' ||
+                  (attempt.result.status === 'pending' && attempt.retryAfterPoll != null)) && <button
+                  aria-disabled={attempt.result.status === 'pending' || !!attempt.needsRefresh || !!connectionError}
+                  onClick={() => {
+                    if (attempt.result.status === 'unconfirmed' && !attempt.needsRefresh && !connectionError) void submitCommand(attempt)
+                  }}>Retry {attempt.label.toLowerCase()}</button>}
+              </div>)}
           </div>
         </header>
         <div className="workspace">
@@ -229,7 +266,11 @@ function App() {
                       selected={active} occupantCount={table.occupantCount} />
                     <Html portal={{ current: labelLayer }} center position={[0, 1.35, 0]} style={{ pointerEvents: 'none' }}>
                       <div className={`table-label ${active ? 'selected' : ''} ${table.occupancy === 'Unmonitored' ? 'unmonitored' : ''}`}>
-                        <strong>{table.name} · {table.seats} seats</strong><span>{table.occupancy} · {table.readiness}</span>{openGuestLocations.has(table.id) && <span>Guest assistance requested</span>}
+                        <strong>{table.name} · {table.seats} seats</strong>
+                        <span>{table.occupancy} · {table.readiness}</span>
+                        {table.observationState && <span>{table.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</span>}
+                        {table.clearingUnderway && <span>Assigned task · Clearing underway</span>}
+                        {openGuestLocations.has(table.id) && <span>Guest assistance requested</span>}
                       </div>
                     </Html>
                   </group>
@@ -237,7 +278,12 @@ function App() {
               </Canvas> : <div className="fallback"><h2>2D floor view</h2>{tables.map(table => <button key={table.id}
                 aria-pressed={view.entityId === table.id}
                 onClick={() => dispatch({ type: 'select', entityId: table.id, workId: null })}
-              >{table.name}, {table.seats} seats · {table.readiness}</button>)}</div>)}
+              >{table.name}, {table.seats} seats · {table.occupancy} · {table.readiness}
+                {table.observationState && <span> · {table.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</span>}
+                {table.clearingUnderway && <span> · Assigned task: Clearing underway</span>}
+                {openGuestLocations.has(table.id) && <span> · Guest assistance requested</span>}
+                {view.entityId === table.id && <strong className="selected-marker">Selected</strong>}
+              </button>)}</div>)}
               <button className="home" onClick={home}>Home</button>
               <span className="floor-note">Drag to rotate · Right-drag to pan · Scroll to zoom</span>
             </section>
@@ -265,10 +311,12 @@ function App() {
             <h2>Priority decisions</h2>
             <p>{snapshot.dispatchHeld ? 'Dispatch held' : 'Dispatch enabled'} · {snapshot.waitingPartySize ? `Party of ${snapshot.waitingPartySize} waiting` : 'No waiting party'}</p>
             {snapshot.holdReason && <p>{snapshot.holdReason}</p>}
+            {agent && agent.status !== 'idle' && <p>Agent status · {agent.status}{agent.detail && ` · ${agent.detail}`}</p>}
+            {connectionError && snapshot.ranking && <p>Showing the last accepted ranking.</p>}
             {snapshot.rankingStatus && snapshot.rankingStatus !== 'current' && <p>Ranking {snapshot.rankingStatus}</p>}
             {snapshot.decidedAt && <p>Decided {snapshot.decidedAt}{snapshot.evaluatedRevision == null ? '' : ` · Evaluated revision ${snapshot.evaluatedRevision}`}</p>}
-            {!snapshot.ranking && <p>Queue unavailable</p>}
-            {snapshot.ranking?.length === 0 && (!snapshot.rankingStatus || snapshot.rankingStatus === 'current') && <p>No pending tasks</p>}
+            {queueUnavailable && <p>Queue unavailable</p>}
+            {!connectionError && snapshot.ranking?.length === 0 && (!snapshot.rankingStatus || snapshot.rankingStatus === 'current') && <p>No pending tasks</p>}
             <ol>{snapshot.ranking?.map(work => <li key={work.id}>
               <button aria-pressed={view.workId === work.id}
                 onClick={() => dispatch({ type: 'select', entityId: work.entityId, workId: work.id })}>
@@ -287,6 +335,8 @@ function App() {
             {(selected || decision) && <section className="details" aria-label="Details">
               <h3>{selected?.name ?? 'Location unavailable'}</h3>
               {selected && <p>{selected.seats} seats · {selected.occupancy} · {selected.readiness}</p>}
+              {selected?.observationState && <p>{selected.observationState === 'stale' ? 'Stale observation' : 'Observation missing'}</p>}
+              {selected?.clearingUnderway && <p>Assigned task · Clearing underway</p>}
               {selected?.lastReliable != null && <p>Last reliable observation at {selected.lastReliable.toFixed(1)} s</p>}
               {selected?.stateAge != null && <p>State age {selected.stateAge.toFixed(1)} s</p>}
               {snapshot.raw?.feed && <p>Feed {snapshot.raw.feed.status}</p>}
@@ -304,12 +354,17 @@ function App() {
                 </button>)}
               {selectedTask && <>
                 <p>{selectedTask.type.replaceAll('_', ' ')} · {selectedTask.status.replaceAll('_', ' ')}</p>
+                <p>Assigned to {staff.find(member => member.id === selectedTask.assigneeStaffId)?.name ?? selectedTask.assigneeStaffId}</p>
                 <p>{selectedTask.reason}</p>
                 {selectedTask.reportedOutcome && <p>Staff report: {selectedTask.reportedOutcome.replaceAll('_', ' ')}</p>}
                 {selectedTask.physicalOutcome && <p>Physical outcome: {selectedTask.physicalOutcome.status.replaceAll('_', ' ')}
                   {selectedTask.physicalOutcome.provenance === 'simulation' && ' · simulated'}</p>}
               </>}
-              {!!decision?.evidenceIds?.length && <p>Decision evidence: {decision.evidenceIds.join(', ')}</p>}
+              {!!citedEvidence.length && <div className="decision-evidence">
+                <p>{selectedTask ? 'Task' : 'Decision'} evidence: {citedEvidence.join(', ')}</p>
+                {[...new Set(citedEvidence)].map(id =>
+                  <DecisionEvidence key={`${snapshot.sessionId}/${id}`} id={id} tableNames={tableNames} />)}
+              </div>}
               {decision && !decision.verification && <p>Independent verification not run.</p>}
               {decision?.holdReason && <p>Hold reason: {decision.holdReason}</p>}
               {decision?.verification && <p>{decision.verification.origin === 'test_harness' ? 'Fixture verdict' : 'Evidence verdict'}: {decision.verification.verdict}</p>}
@@ -320,18 +375,22 @@ function App() {
             <StaffPanel sessionId={snapshot.sessionId} revision={snapshot.revision} refreshVersion={refreshVersion}
               staff={staff} tasks={tasks} sendCommand={apiBase && snapshot.raw && !connectionError ? sendStaffCommand : undefined}
               onActionable={setDelivery} />
-            {tasks.filter(task => task.type === 'clear_table').map(task => {
-              const record = snapshot.raw?.tasks.find(rawTask => rawTask.task_id === task.id)
-              return <p key={task.id}>{task.tableLabel} · {record?.verification ?
-                `${record.verification.origin === 'test_harness' ? 'Simulated verification' : 'Evidence verification'}: ${record.verification.verdict}`
-                : 'Independent verification not run'}{record?.physical_outcome?.evidence_id && ` · Outcome evidence ${record.physical_outcome.evidence_id}`}</p>
-            })}
+            {tasks.filter(task => task.type === 'clear_table').map(task =>
+              <p key={task.id}>{task.tableLabel} · {task.verification ?
+                `${task.verification.origin === 'test_harness' ? 'Simulated verification' : 'Evidence verification'}: ${task.verification.verdict}`
+                : 'Independent verification not run'}{task.physicalOutcome?.evidence_id && ` · Outcome evidence ${task.physicalOutcome.evidence_id}`}</p>
+            )}
             {staff.map(member => <p key={member.id}>{member.name} · {member.committedTaskId ? 'Committed' :
               member.eligibleForNewTask ? 'Eligible for new work' : member.checkedIn ? 'Unavailable for new work' : 'Checked out'}</p>)}
-            {delivery?.sessionId === snapshot.sessionId && <p>First actionable render: {delivery.renderedAt} · {delivery.taskId}</p>}
+            {delivery?.sessionId === snapshot.sessionId && <p>
+              First actionable render: {delivery.renderedAt} · {delivery.taskId}
+              {delivery.incidentId && ` · Incident ${delivery.incidentId}`}
+              {' · Server '}{staff.find(member => member.id === delivery.staffId)?.name ?? delivery.staffId}
+            </p>}
             {staff.filter(member => member.checkedIn && !member.committedTaskId).map(member =>
-              <button key={member.id} disabled={operatorLocked || !!connectionError}
-                onClick={() => void runCommand(`/staff/${encodeURIComponent(member.id)}/availability`, { available: !member.available })}>
+              <button key={member.id} disabled={isOperatorLocked(`availability:${member.id}`) || !!connectionError}
+                onClick={() => runCommand(`availability:${member.id}`, `${member.name} availability`,
+                  (session, commandId) => setStaffAvailability(session, commandId, member.id, !member.available))}>
                 {member.available ? 'Mark unavailable' : 'Mark available'} · {member.name}
               </button>)}
           </section>
@@ -339,10 +398,13 @@ function App() {
             <h2>Owner summary</h2>
             <p>{owner?.status === 'available' ? owner.next_action ?? 'No next action supplied' :
               owner?.status === 'insufficient_evidence' ? 'Insufficient evidence' : 'Summary unavailable'}</p>
+            {owner?.source && <p>Summary source: {owner.source}</p>}
+            {owner?.sample_size != null && <p>Sample size: {owner.sample_size}</p>}
+            {!!owner?.evidence_ids?.length && <p>Summary evidence: {owner.evidence_ids.join(', ')}</p>}
             {owner?.window && <p>Source time {owner.window.from_video_s}–{owner.window.to_video_s} s</p>}
             {owner?.coverage != null && <details><summary>Observation coverage</summary><pre>{JSON.stringify(owner.coverage, null, 2)}</pre></details>}
             {owner?.constraints?.map((constraint, index) => <p key={index}>{constraint.kind.replaceAll('_', ' ')}
-              {constraint.evidence_ids.length > 0 && ` · Evidence ${constraint.evidence_ids.join(', ')}`}</p>)}
+              {!!constraint.evidence_ids?.length && ` · Evidence ${constraint.evidence_ids.join(', ')}`}</p>)}
           </section>
           </div>
         </div>

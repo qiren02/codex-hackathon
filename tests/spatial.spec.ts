@@ -30,6 +30,9 @@ test('3D floor follows supplied ranking and preserves manual selection', async (
 })
 
 test('floor remains usable when WebGL is unavailable', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   await page.addInitScript(() => {
     const getContext = HTMLCanvasElement.prototype.getContext
     HTMLCanvasElement.prototype.getContext = function (type: string, ...args: unknown[]) {
@@ -42,7 +45,9 @@ test('floor remains usable when WebGL is unavailable', async ({ page }) => {
   await expect(page.getByText('2D floor view')).toBeVisible()
   await page.getByRole('button', { name: /Clear Table 04/ }).click()
   await expect(page.getByRole('button', { name: /Table 04, 4 seats/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: /Table 04, 4 seats/ })).toContainText('Selected')
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  expect(errors).toEqual([])
 })
 
 test('sample answers and both recorded clips stay labeled and independent of Twin state', async ({ page }) => {
