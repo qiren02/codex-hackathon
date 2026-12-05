@@ -37,6 +37,7 @@ export function createFixture({clock = Date.now} = {}) {
     const proof = evidence.get(id);
     const age = state.video_time_s - proof?.video_time_s;
     return table && proof?.table_id === table.table_id && proof.segment_id === state.segment_id
+      && proof.camera_id === 'cam_oshxona_1'
       && (!proof.held && !proof.blocked) && age >= 0 && age <= 15 && state.feed.status === 'playing';
   }
   const tableCurrent = table => table && !table.stale
@@ -51,6 +52,15 @@ export function createFixture({clock = Date.now} = {}) {
 
   const ok = (body = {}) => [200, body];
   const rejected = (...reasons) => [422, {error: 'rejected', reasons}];
+  function expireIncidents() {
+    for (const incident of state.incidents) {
+      if (incident.status === 'open' && clock() >= Date.parse(incident.expires_at)) {
+        incident.status = 'expired';
+        state.revision++;
+        emit('incident_expired', incident, 'system');
+      }
+    }
+  }
   const currentDecision = id => state.decisions.find(decision => decision.decision_id === id);
   function assign(candidate, staffId, decision, dependencies) {
     const table = tableFor(candidate.table_id);
@@ -191,7 +201,7 @@ export function createFixture({clock = Date.now} = {}) {
         stamps: {demand_rev: 0, candidate_rev: 0, staff_rev: 0},
         tables: venue.tables.map(table => ({...table, occupancy: 'unknown', readiness: 'unknown', stale: false,
           evidence_id: null, table_rev: 0, state_since_video_s: 0, provenance: 'simulation'})),
-        incidents: [], decisions: [], waiting_parties: [], staff: [], candidates: [], tasks: [], ranking: null,
+        incidents: [], decisions: [], waiting_parties: [], staff: [], candidates: [], tasks: [], ranking: null, agent: {status: 'idle'},
         guest_requests: [], owner_summary: {status: 'unavailable'},
       };
       events = [];
@@ -287,10 +297,10 @@ export function createFixture({clock = Date.now} = {}) {
       else if (body.task_type === 'clear_table') {
         if (table.occupancy !== 'vacant' || table.readiness !== 'needs_clearing') reason = 'obsolete';
       } else if (body.task_type === 'readiness_check') {
-        if (!incident || incident.status !== 'open' || incident.table_id !== body.table_id
+        if (incident?.status === 'expired' || (incident && clock() >= Date.parse(incident.expires_at))) reason = 'expired';
+        else if (!incident || incident.status !== 'open' || incident.table_id !== body.table_id
           || decision.choice !== 'check_readiness' || decision.incident_id !== incident.incident_id
           || table.table_rev !== incident.table_rev || table.readiness === 'ready') reason = 'invalidated';
-        else if (clock() >= Date.parse(incident.expires_at)) reason = 'expired';
         else if (!body.evidence_ids.includes(incident.evidence_id)) reason = 'evidence_not_current';
       } else reason = 'obsolete';
       if (reason) {
@@ -377,9 +387,23 @@ export function createFixture({clock = Date.now} = {}) {
 
   function route(method, url, body) {
     const path = url.pathname;
+    if (state) expireIncidents();
     if (method === 'GET') {
       if (path === '/venue') return ok(venue);
-      if (path === '/state') return state ? ok(state) : [404, {error: 'no_session'}];
+      if (path === '/state') {
+        if (!state) return [404, {error: 'no_session'}];
+        const tables = state.tables.map(table => ({
+          ...table,
+          stale: table.stale || state.feed.status !== 'playing'
+            || (table.last_reliable_video_s != null && state.video_time_s - table.last_reliable_video_s > 15),
+          operational_status: state.tasks.some(task => task.table_id === table.table_id
+            && task.task_type === 'clear_table' && task.status === 'acknowledged') ? 'clearing_underway' : null,
+          open_incident_ids: state.incidents.filter(item => item.table_id === table.table_id && item.status === 'open').map(item => item.incident_id),
+          open_candidate_ids: state.candidates.filter(item => item.table_id === table.table_id && item.status === 'pending').map(item => item.candidate_id),
+          open_task_ids: state.tasks.filter(item => item.table_id === table.table_id && activeTask(item)).map(item => item.task_id),
+        }));
+        return ok({...state, tables});
+      }
       if (path === '/events') {
         const session = url.searchParams.get('session_id');
         if (!state || session !== state.session_id) return [409, {error: 'wrong_session', current_session_id: state?.session_id}];
