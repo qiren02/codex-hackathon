@@ -104,6 +104,14 @@ npm run eval:part-b
 
 For an API-backed rehearsal, see the [Part B demo run sheet](docs/part-b-demo-run-sheet.md). For the separate live model setup, see the [Part C README](part-c/README.md).
 
+## License
+
+FloorMind's original source code is licensed under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`).
+
+This grant covers the team's source code. The CCTV recordings, footage-derived data (including replay tracks and evidence images), branding, and materials in [Final presentation](Final%20presentation/) are excluded. Their use is subject to the rights and permissions for each asset.
+
+Third-party software and model weights retain their own licenses. See the [Ultralytics licensing terms](https://www.ultralytics.com/license) for the YOLO detector and model weights.
+
 ## Project links
 
 - [Public prototype](https://floormind-shift-demo.nishynair.chatgpt.site)
